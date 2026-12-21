@@ -87,11 +87,13 @@
 
 ## 8. Статус проекта
 
-- Репозиторий сейчас содержит только шаблон PlatformIO (`src/main.cpp` по умолчанию).
-- `platformio.ini` сейчас настроен на `esp32-s3-devkitc-1` (Arduino) — требуется привести под фактическую плату/память при старте разработки.
+- Прошивка **1.0.0**: PlatformIO (`esp32-s3-devkitc-1`, Arduino, 16 МБ flash, 8 МБ PSRAM `qio_opi`, `partitions.csv`), интерфейс ColorMFA с имитацией данных авто.
+- Дисплей и тач инициализированы (`src/ui/display.cpp`, `src/ui/touch.cpp`), подсветка GPIO1 управляется ШИМ.
+- Каркас CAN (TWAI, 500 кбит/с, GPIO17/18) добавлен в `src/vehicle/can.*`, но выключен (`CAN_ENABLE 0`) до подтверждения реальных ID/форматов кнопок и параметров.
 
 ## 9. Документация проекта
 
-- [`INTERFACE_SPEC.md`](INTERFACE_SPEC.md) — ТЗ на интерфейс (по мотивам wiki ColorMFA).
+- [`INTERFACE_SPEC.md`](INTERFACE_SPEC.md) — ТЗ на интерфейс (по мотивам wiki ColorMFA) и статус реализации.
+- [`FIRMWARE_FORMAT.md`](FIRMWARE_FORMAT.md) — исследование `.fcode`/`.fdata` для извлечения графики в 2.0.0.
 - [`reference/README.md`](reference/README.md) — индекс референсных скриншотов.
 - [`reference/interface/`](reference/interface/) — 76 изображений интерфейса из wiki.

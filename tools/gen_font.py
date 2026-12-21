@@ -17,14 +17,18 @@ CHARS = [chr(c) for c in range(0x20, 0x7F)]
 CHARS += [chr(c) for c in range(0x410, 0x450)]
 CHARS += ["\u0401", "\u0451", "\u00b0", "\u2116", "\u00b7", "\u2022",
           "\u2014", "\u2026", "\u00b1", "\u2190", "\u2191", "\u2192", "\u2193",
-          "\u25b2", "\u25bc", "\u25cf", "\u25cb", "\u2713", "\u2715"]
+          "\u25b2", "\u25bc", "\u25c0", "\u25b6", "\u25cf", "\u25cb", "\u2713", "\u2715",
+          "\u00d7", "\u00ab", "\u00bb"]
 CHARS = sorted(set(CHARS))
 
 FONTS = [
     ("font12", REGULAR, 12),
     ("font16", REGULAR, 16),
+    ("font20", REGULAR, 20),
     ("font24", REGULAR, 24),
+    ("font24b", BOLD, 24),
     ("font32", BOLD, 32),
+    ("font48", BOLD, 48),
 ]
 
 

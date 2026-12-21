@@ -1,1014 +1,1867 @@
-// UI skeleton for the ColorMFA test interface (touch control).
+// Cayenne955_ColorMFA 1.0.0 - main UI state machine, input, overlays and rendering.
 //
-// Screens:
-//   BOOT -> MAIN (4 areas, live data, on-screen ▲/▼/СБРОС)
-//   MAIN -> MENU -> SUBMENU -> DETAIL / REF (reference image viewer)
-//   REF viewer supports cycling through reference images (JPEG from LittleFS).
-//
-// CAN buttons are not wired yet (TBD CAN IDs). Touch stands in for ▲/▼/СБРОС.
+// Controls: three ColorMFA buttons (UP / DOWN / RESET).
+//   * Real hardware: CAN bus (see src/vehicle/can.*, IDs TBD) via uiPostButton().
+//   * Test stand-in: touch dock at the bottom of the 320x480 screen (left = UP,
+//     center = RESET, right = DOWN) plus direct row tapping in lists.
+//   * Serial debug: u / d / r = click, U / D / R = long press.
 
 #include <Arduino.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "app.h"
 #include "display.h"
-#include "font_data.h"
-#include "refs.h"
+#include "gfx.h"
 #include "touch.h"
 #include "ui.h"
+#include "../vehicle/can.h"
 
-// ---------------------------------------------------------------- palette
-static constexpr uint16_t C565(uint8_t r, uint8_t g, uint8_t b) {
-  return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+UiState g_ui;
+
+// ---------------------------------------------------------------- input queue
+struct BtnEvent {
+  uint8_t btn;
+  uint8_t ev;
+};
+static BtnEvent s_queue[48];
+static volatile uint8_t s_qHead = 0, s_qTail = 0;
+
+void uiPostButton(uint8_t btn, uint8_t ev) {
+  uint8_t next = (uint8_t)((s_qHead + 1) % 48);
+  if (next == s_qTail) return;
+  s_queue[s_qHead].btn = btn;
+  s_queue[s_qHead].ev = ev;
+  s_qHead = next;
 }
-static const uint16_t COL_BG = C565(6, 8, 14);
-static const uint16_t COL_PANEL = C565(16, 22, 34);
-static const uint16_t COL_PANEL2 = C565(24, 32, 48);
-static const uint16_t COL_LINE = C565(50, 70, 96);
-static const uint16_t COL_TEXT = C565(240, 244, 250);
-static const uint16_t COL_DIM = C565(140, 150, 165);
-static const uint16_t COL_ACCENT = C565(70, 160, 255);
-static const uint16_t COL_GREEN = C565(60, 220, 110);
-static const uint16_t COL_RED = C565(255, 70, 70);
-static const uint16_t COL_YELLOW = C565(255, 200, 60);
-static const uint16_t COL_BTN = C565(34, 46, 66);
-static const uint16_t COL_BTN_HOT = C565(46, 92, 150);
-
-// ---------------------------------------------------------------- text
-static const FontGlyph *findGlyph(const BitmapFont &f, uint32_t cp) {
-  int lo = 0, hi = (int)f.count - 1;
-  while (lo <= hi) {
-    int mid = (lo + hi) >> 1;
-    uint16_t c = f.glyphs[mid].cp;
-    if (c == cp) return &f.glyphs[mid];
-    if (c < cp)
-      lo = mid + 1;
-    else
-      hi = mid - 1;
-  }
-  return nullptr;
+static bool popButton(uint8_t &btn, uint8_t &ev) {
+  if (s_qTail == s_qHead) return false;
+  btn = s_queue[s_qTail].btn;
+  ev = s_queue[s_qTail].ev;
+  s_qTail = (uint8_t)((s_qTail + 1) % 48);
+  return true;
 }
 
-static uint32_t nextCodepoint(const char *&s) {
-  uint8_t c = (uint8_t)*s++;
-  if (c < 0x80) return c;
-  if ((c & 0xE0) == 0xC0) {
-    uint32_t cp = (c & 0x1F) << 6;
-    if (((uint8_t)*s & 0xC0) == 0x80) cp |= (*s++ & 0x3F);
-    return cp;
+// ---------------------------------------------------------------- timers/state
+static uint32_t s_splashMs = 0;
+static uint32_t s_lastTouchPoll = 0;
+static bool s_naviDismissed = false;
+static uint32_t s_lastClickMs = 0;
+
+void uiDirty() { g_ui.dirty = true; }
+void requestRender() { g_ui.dirty = true; }
+
+static uint8_t modIdx(int v, uint8_t n) {
+  if (n == 0) return 0;
+  int m = v % (int)n;
+  if (m < 0) m += n;
+  return (uint8_t)m;
+}
+
+// ---------------------------------------------------------------- brightness
+uint8_t brightnessPercent() {
+  if (g_cfg.brightnessMode == 0) return (uint8_t)constrain((int)g_cfg.brightnessManual, 0, 100);
+  // Automatic mode: map ambient temperature (-20..+40 C) through calibration.
+  int in = (int)((g_veh.st.ambient + 20.0f) * 100.0f / 60.0f);
+  in = constrain(in, 0, 100);
+  int lo = g_cfg.brightCalInMin, hi = g_cfg.brightCalInMax;
+  if (hi <= lo) hi = lo + 1;
+  in = constrain(in, lo, hi);
+  int out = g_cfg.brightCalOutMin + (in - lo) * ((int)g_cfg.brightCalOutMax - (int)g_cfg.brightCalOutMin) / (hi - lo);
+  return (uint8_t)constrain(out, 0, 100);
+}
+
+void applyBrightness(uint8_t percent) {
+  if (percent > 100) percent = 100;
+  g_ui.brightCurrent = percent;
+  uint32_t duty = (uint32_t)percent * 255UL / 100UL;
+  analogWrite(LCD_BL, (int)duty);
+}
+
+// ---------------------------------------------------------------- navigation
+static void resetScreenRuntime() {
+  g_ui.editRow = 0xff;
+  g_ui.dialog.active = false;
+  g_ui.editNameMode = false;
+  g_ui.okFocus = false;
+  g_ui.lastActivityMs = millis();
+}
+
+void uiSetScreen(uint16_t scr) {
+  g_ui.overlay = OV_NONE;
+  resetScreenRuntime();
+  g_ui.screen = scr;
+  g_ui.depth = 1;
+  g_ui.nav[0].screen = scr;
+  g_ui.nav[0].cursor = 0;
+  g_ui.nav[0].page = 0;
+  g_ui.nav[0].aux = 0;
+  screensEnter(scr);
+  if (scr == SCR_PICKER || isMenuScreen(scr)) menuEnter(scr, 1);
+  g_ui.dirty = true;
+}
+
+void navPush(uint16_t scr) {
+  if (g_ui.depth >= MAX_NAV_DEPTH) {
+    uiSetScreen(scr);
+    return;
   }
-  if ((c & 0xF0) == 0xE0) {
-    uint32_t cp = (c & 0x0F) << 12;
-    if (((uint8_t)*s & 0xC0) == 0x80) cp |= (*s++ & 0x3F) << 6;
-    if (((uint8_t)*s & 0xC0) == 0x80) cp |= (*s++ & 0x3F);
-    return cp;
+  g_ui.nav[g_ui.depth].screen = scr;
+  g_ui.nav[g_ui.depth].cursor = 0;
+  g_ui.nav[g_ui.depth].page = 0;
+  g_ui.nav[g_ui.depth].aux = 0;
+  g_ui.depth++;
+  g_ui.screen = scr;
+  g_ui.dialog.active = false;
+  g_ui.editRow = 0xff;
+  g_ui.lastActivityMs = millis();
+  screensEnter(scr);
+  if (scr == SCR_PICKER || isMenuScreen(scr)) menuEnter(scr, 1);
+  g_ui.dirty = true;
+}
+
+void navPop() {
+  if (g_ui.editNameMode) {
+    g_ui.editNameMode = false;
+    g_ui.dirty = true;
+    return;
   }
-  if ((c & 0xF8) == 0xF0) {
-    uint32_t cp = (c & 0x07) << 18;
-    for (int i = 0; i < 3; i++) {
-      if (((uint8_t)*s & 0xC0) == 0x80) cp |= (*s++ & 0x3F) << (6 * (2 - i));
+  if (g_ui.depth <= 1) {
+    uiSetScreen(SCR_MAIN);
+    return;
+  }
+  g_ui.depth--;
+  g_ui.screen = g_ui.nav[g_ui.depth - 1].screen;
+  g_ui.dialog.active = false;
+  g_ui.editRow = 0xff;
+  g_ui.lastActivityMs = millis();
+  screensEnter(g_ui.screen);
+  if (g_ui.screen == SCR_PICKER || isMenuScreen(g_ui.screen)) menuEnter(g_ui.screen, 0);
+  g_ui.dirty = true;
+}
+
+void navReplace(uint16_t scr) {
+  if (g_ui.depth > 1) {
+    g_ui.depth--;
+    g_ui.nav[g_ui.depth - 1].screen = scr;
+    g_ui.nav[g_ui.depth - 1].cursor = 0;
+    g_ui.screen = scr;
+    screensEnter(scr);
+    if (scr == SCR_PICKER || isMenuScreen(scr)) menuEnter(scr, 1);
+    g_ui.dirty = true;
+  } else {
+    uiSetScreen(scr);
+  }
+}
+
+void openPicker(uint16_t kind, int16_t arg) {
+  g_ui.picker.kind = kind;
+  g_ui.picker.arg = arg;
+  g_ui.picker.cursor = 0;
+  g_ui.picker.scroll = 0;
+  g_ui.picker.count = 0;
+  g_ui.picker.multi = false;
+  navPush(SCR_PICKER);
+}
+
+void closePicker() {
+  if (g_ui.screen == SCR_PICKER) navPop();
+}
+
+// ---------------------------------------------------------------- dialogs/messages
+void openDialog(const char *title, const char *text, uint16_t actionYes, int16_t arg) {
+  DialogState &d = g_ui.dialog;
+  d.active = true;
+  snprintf(d.title, sizeof(d.title), "%s", title ? title : "");
+  snprintf(d.text, sizeof(d.text), "%s", text ? text : "");
+  d.actionYes = actionYes;
+  d.arg = arg;
+  d.choice = 0;  // Да / OK
+  g_ui.dirty = true;
+}
+
+void pushMessage(uint8_t icon, const char *text, uint8_t prio, uint16_t timeoutSec, bool popup) {
+  uint32_t now = millis();
+  if (prio < 2 && timeoutSec == 0 && g_cfg.msgTimeoutEnabled) timeoutSec = g_cfg.msgTimeoutSec;
+  if (g_ui.msgCount >= MAX_MESSAGES) {
+    for (uint8_t i = 0; i + 1 < g_ui.msgCount; i++) g_ui.messages[i] = g_ui.messages[i + 1];
+    g_ui.msgCount = MAX_MESSAGES - 1;
+    if (g_ui.msgPopupIdx > 0) g_ui.msgPopupIdx--;
+  }
+  Message &m = g_ui.messages[g_ui.msgCount++];
+  memset(&m, 0, sizeof(m));
+  m.icon = icon;
+  m.prio = prio;
+  m.active = true;
+  m.acked = !popup;
+  m.popup = popup;
+  snprintf(m.text, sizeof(m.text), "%s", text ? text : "");
+  m.expireMs = (prio < 2 && timeoutSec > 0) ? now + (uint32_t)timeoutSec * 1000UL : 0;
+  if (popup) {
+    // Show immediately if nothing more important is on screen.
+    if (g_ui.overlay == OV_NONE || g_ui.overlay == OV_DOORS || g_ui.overlay == OV_PDC ||
+        g_ui.overlay == OV_SUSPENSION || g_ui.overlay == OV_LAUNCH) {
+      if (g_ui.overlay != OV_NONE) closeOverlay();
+      g_ui.msgPopupIdx = (uint8_t)(g_ui.msgCount - 1);
+      openOverlay(OV_MSG_POPUP);
     }
-    return cp;
   }
-  return '?';
+  g_ui.dirty = true;
 }
 
-static int textW(const char *s, const BitmapFont &f) {
-  int w = 0;
+static void removeMessage(uint8_t idx) {
+  if (idx >= g_ui.msgCount) return;
+  for (uint8_t i = idx; i + 1 < g_ui.msgCount; i++) g_ui.messages[i] = g_ui.messages[i + 1];
+  g_ui.msgCount--;
+  if (g_ui.msgCount == 0) g_ui.msgViewIdx = 0;
+  else if (g_ui.msgViewIdx >= g_ui.msgCount) g_ui.msgViewIdx = g_ui.msgCount - 1;
+  if (g_ui.overlay == OV_MSG_POPUP && g_ui.msgPopupIdx == idx) closeOverlay();
+  else if (g_ui.msgPopupIdx > idx) g_ui.msgPopupIdx--;
+}
+
+// ---------------------------------------------------------------- overlays
+void openOverlay(OverlayId ov) {
+  uint32_t now = millis();
+  g_ui.overlay = ov;
+  g_ui.lastActivityMs = now;
+  switch (ov) {
+    case OV_BRIGHTNESS:
+      g_ui.brightSlider = brightnessPercent();
+      g_ui.brightHideMs = now;
+      break;
+    case OV_PROFILES:
+      g_ui.profileCursor = 0;
+      break;
+    case OV_DOORS:
+      g_ui.doorsOpenSinceMs = now;
+      break;
+    case OV_SUSPENSION:
+      g_ui.suspCloseMs = 0;
+      break;
+    case OV_LAUNCH:
+      g_ui.launchSeen = false;
+      g_ui.launchStartMs = now;
+      g_ui.launchMaxBoost = g_veh.st.boost;
+      g_ui.launchLowSinceMs = 0;
+      break;
+    case OV_SCREENOFF:
+      applyBrightness(0);
+      break;
+    case OV_SCREENSAVER:
+      applyBrightness(4);
+      break;
+    case OV_MSG_POPUP:
+      if (g_ui.msgPopupIdx >= g_ui.msgCount) g_ui.msgPopupIdx = 0;
+      break;
+    default:
+      break;
+  }
+  g_ui.dirty = true;
+}
+
+void closeOverlay() {
+  OverlayId old = g_ui.overlay;
+  g_ui.overlay = OV_NONE;
+  g_ui.lastActivityMs = millis();
+  if (old == OV_SCREENOFF || old == OV_SCREENSAVER) applyBrightness(brightnessPercent());
+  g_ui.dirty = true;
+}
+
+void wakeScreen() {
+  g_ui.lastActivityMs = millis();
+  if (g_ui.overlay == OV_SCREENOFF || g_ui.overlay == OV_SCREENSAVER) closeOverlay();
+}
+
+// ---------------------------------------------------------------- param lists
+static uint8_t buildParamList(uint32_t mask, uint8_t *out, uint8_t maxOut, bool fallback) {
+  uint8_t n = 0;
+  for (uint8_t p = 1; p < P_COUNT && n < maxOut; p++) {
+    if (paramEnabledInMask(mask, p)) out[n++] = p;
+  }
+  if (n == 0 && fallback && maxOut > 0) out[n++] = P_CUR_SPEED;
+  return n;
+}
+
+static bool okCanFocus() {
+  if (!g_cfg.okData || !g_cfg.okChangeable || g_ui.msgCount > 0) return false;
+  uint8_t tmp[32];
+  return buildParamList(g_cfg.okMask, tmp, 32, false) > 0;
+}
+
+// ---------------------------------------------------------------- prototypes
+static void renderAll(uint32_t now);
+static void renderMain(uint32_t now);
+static void renderOverlay(OverlayId ov, uint32_t now);
+static void renderDialog();
+static void renderNameEditor();
+static void renderSplash(uint32_t now);
+static void handleButton(uint8_t btn, uint8_t ev);
+static void handleTouchTap(uint16_t x, uint16_t y);
+static void initNameEditor();
+static bool nameActive = false;
+static void showNextPopup(uint32_t now);
+static void ackPopup();
+static void initNameEditor();
+
+#define LIST_Y 76
+
+// ---------------------------------------------------------------- name editor
+static const char *kNameChars =
+    "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+    "abcdefghijklmnopqrstuvwxyz0123456789 -_";
+#define NAME_POS_MAX 10
+static uint8_t s_nameCp[16];
+
+static int cpCount(const char *s) {
+  int n = 0;
   while (*s) {
-    uint32_t cp = nextCodepoint(s);
-    const FontGlyph *g = findGlyph(f, cp);
-    if (g) w += g->adv;
+    uint8_t c = (uint8_t)*s;
+    if (c < 0x80) s += 1;
+    else if ((c & 0xE0) == 0xC0) s += 2;
+    else if ((c & 0xF0) == 0xE0) s += 3;
+    else s += 4;
+    n++;
   }
-  return w;
+  return n;
 }
-
-static void drawText(int x, int y, const char *s, const BitmapFont &f, uint16_t color) {
-  while (*s) {
-    uint32_t cp = nextCodepoint(s);
-    const FontGlyph *g = findGlyph(f, cp);
-    if (!g) continue;
-    if (g->w && g->h) {
-      gfx->drawBitmap(x + g->xoff, y + g->yoff, f.bitmap + g->off, g->w, g->h, color);
-    }
-    x += g->adv;
-  }
-}
-
-static void drawTextC(int cx, int y, const char *s, const BitmapFont &f, uint16_t color) {
-  drawText(cx - textW(s, f) / 2, y, s, f, color);
-}
-
-static void drawTextR(int rx, int y, const char *s, const BitmapFont &f, uint16_t color) {
-  drawText(rx - textW(s, f), y, s, f, color);
-}
-
-static void drawBtn(int x, int y, int w, int h, const char *label, const BitmapFont &f,
-                    uint16_t fill, uint16_t txt, uint16_t border) {
-  gfx->fillRoundRect(x, y, w, h, 6, fill);
-  gfx->drawRoundRect(x, y, w, h, 6, border);
-  drawTextC(x + w / 2, y + (h - f.lineHeight) / 2, label, f, txt);
-}
-
-static bool inRect(uint16_t x, uint16_t y, int rx, int ry, int rw, int rh) {
-  return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
-}
-
-static int drawWrapped(int x, int y, int maxW, const char *text, const BitmapFont &f,
-                       uint16_t color, int lineGap) {
-  int yy = y;
-  char line[160];
-  line[0] = 0;
-  int len = 0;
-  const char *p = text;
+static uint32_t cpAt(const char *s, int pos) {
+  const char *p = s;
+  uint32_t cp = 0;
+  int idx = 0;
   while (*p) {
-    if (*p == '\n') {
-      if (len) {
-        drawText(x, yy, line, f, color);
-        yy += f.lineHeight + lineGap;
-        len = 0;
-        line[0] = 0;
-      }
-      p++;
-      continue;
+    uint8_t c = (uint8_t)*p;
+    int len = 1;
+    cp = c;
+    if (c < 0x80) len = 1;
+    else if ((c & 0xE0) == 0xC0) { len = 2; cp = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { len = 3; cp = c & 0x0F; }
+    else { len = 4; cp = c & 0x07; }
+    for (int i = 1; i < len; i++) cp = (cp << 6) | ((uint8_t)p[i] & 0x3F);
+    if (idx == pos) return cp;
+    p += len;
+    idx++;
+  }
+  return 0;
+}
+static int nameIdxForCp(uint32_t cp) {
+  const char *p = kNameChars;
+  int i = 0;
+  while (*p) {
+    uint8_t c = (uint8_t)*p;
+    int len = c < 0x80 ? 1 : ((c & 0xE0) == 0xC0 ? 2 : 3);
+    uint32_t v = c;
+    if (len == 2) v = c & 0x1F;
+    else if (len == 3) v = c & 0x0F;
+    for (int k = 1; k < len; k++) v = (v << 6) | ((uint8_t)p[k] & 0x3F);
+    if (v == cp) return i;
+    p += len;
+    i++;
+  }
+  return 0;  // default: first char
+}
+static int nameCpBytes(uint8_t idx) {
+  const char *p = kNameChars;
+  for (int i = 0; i < idx && *p; i++) {
+    uint8_t c = (uint8_t)*p;
+    p += c < 0x80 ? 1 : ((c & 0xE0) == 0xC0 ? 2 : 3);
+  }
+  if (!*p) return 1;
+  uint8_t c = (uint8_t)*p;
+  return c < 0x80 ? 1 : ((c & 0xE0) == 0xC0 ? 2 : 3);
+}
+static const char *nameCharPtr(uint8_t idx) {
+  const char *p = kNameChars;
+  for (int i = 0; i < idx && *p; i++) p += nameCpBytes((uint8_t)i);
+  return p;
+}
+static int nameCharCount() {
+  int n = 0;
+  const char *p = kNameChars;
+  while (*p) { p += nameCpBytes((uint8_t)n); n++; }
+  return n;
+}
+static void initNameEditor() {
+  const char *src = "Profile";
+  if (g_ui.editNameProfile >= 0 && g_ui.editNameProfile < MAX_PROFILES)
+    src = g_cfg.profiles[g_ui.editNameProfile].name;
+  int cnt = cpCount(src);
+  for (int i = 0; i < 16; i++) {
+    if (i < cnt) s_nameCp[i] = (uint8_t)nameIdxForCp(cpAt(src, i));
+    else s_nameCp[i] = (uint8_t)nameIdxForCp(' ');
+  }
+  if (g_ui.editNamePos > NAME_POS_MAX) g_ui.editNamePos = 0;
+  g_ui.editNameCharIdx = s_nameCp[g_ui.editNamePos];
+  nameActive = true;
+}
+static void nameToBytes(char *out, size_t n) {
+  size_t o = 0;
+  for (int i = 0; i <= NAME_POS_MAX && o + 4 < n; i++) {
+    const char *cp = nameCharPtr(s_nameCp[i]);
+    int len = nameCpBytes(s_nameCp[i]);
+    for (int k = 0; k < len; k++) out[o++] = cp[k];
+  }
+  out[o] = 0;
+}
+static void saveNameEditor() {
+  if (g_ui.editNameProfile >= 0 && g_ui.editNameProfile < MAX_PROFILES) {
+    Profile &p = g_cfg.profiles[g_ui.editNameProfile];
+    nameToBytes(p.name, sizeof(p.name));
+    // trim trailing spaces
+    size_t len = strlen(p.name);
+    while (len > 0 && p.name[len - 1] == ' ') p.name[--len] = 0;
+    if (!p.name[0]) snprintf(p.name, sizeof(p.name), "Profile %u", (unsigned)(g_ui.editNameProfile + 1));
+    g_ui.cfgDirty = true;
+  }
+  g_ui.editNameMode = false;
+  nameActive = false;
+  g_ui.dirty = true;
+}
+static void handleNameEditor(uint8_t btn, uint8_t ev) {
+  g_ui.editNameCharIdx = s_nameCp[g_ui.editNamePos];
+  if (btn == BTN_UP || btn == BTN_DOWN) {
+    if (btn == BTN_UP && ev == EV_LONG) {
+      // Long UP cancels editing without saving.
+      g_ui.editNameMode = false;
+      nameActive = false;
+      g_ui.dirty = true;
+      return;
     }
-    if (*p == ' ') {
-      p++;
-      continue;
-    }
-    const char *ws = p;
-    while (*p && *p != ' ' && *p != '\n') p++;
-    int wlen = (int)(p - ws);
-    if (wlen > 70) wlen = 70;
-    char word[80];
-    memcpy(word, ws, wlen);
-    word[wlen] = 0;
-    char cand[160];
-    if (len) {
-      snprintf(cand, sizeof(cand), "%s %s", line, word);
-    } else {
-      snprintf(cand, sizeof(cand), "%s", word);
-    }
-    if (len && textW(cand, f) > maxW) {
-      drawText(x, yy, line, f, color);
-      yy += f.lineHeight + lineGap;
-      snprintf(line, sizeof(line), "%s", word);
-      len = (int)strlen(line);
-    } else {
-      snprintf(line, sizeof(line), "%s", cand);
-      len = (int)strlen(line);
-    }
-  }
-  if (len) {
-    drawText(x, yy, line, f, color);
-    yy += f.lineHeight + lineGap;
-  }
-  return yy;
-}
-
-// ---------------------------------------------------------------- screens
-enum Screen : uint8_t {
-  SCR_BOOT,
-  SCR_MAIN,
-  SCR_MENU,
-  SCR_SUBMENU,
-  SCR_DETAIL,
-  SCR_REF,
-  SCR_BRIGHT,
-};
-
-static Screen s_screen = SCR_BOOT;
-static bool s_dirty = true;
-static uint32_t s_bootMs = 0;
-
-// main screen state
-static int s_topIdx = 0;
-static int s_midIdx = 0;
-static int s_okIdx = 0;
-static int s_botLIdx = 0;
-static int s_botRIdx = 0;
-static bool s_okFocus = false;
-static uint32_t s_okFocusMs = 0;
-
-// menu state
-static int s_menuScroll = 0;
-static int s_section = 0;
-static int s_subScroll = 0;
-
-// detail state
-static const char *s_detailTitle = "";
-static const char *s_detailDesc = "";
-
-// reference viewer state
-#define MAX_REF_LIST 96
-static int s_refIdx[MAX_REF_LIST];
-static int s_refCount = 0;
-static int s_refPos = 0;
-static int s_refBack = SCR_MENU;
-static const char *s_refTitle = "";
-
-// brightness state
-static int s_brightness = 80;
-static int s_specialBack = SCR_SUBMENU;
-
-// ---------------------------------------------------------------- main screen data
-static const char *TOP_L[] = {"FM 101.5", "BT AUDIO", "USB"};
-static const char *TOP_R[] = {"22.0°C", "4G", "--"};
-static const int TOP_N = 3;
-
-static const char *MID_LABEL[] = {"СРЕДНИЙ РАСХОД", "НАПРЯЖЕНИЕ БОРТСЕТИ", "ТЕМП. ОЖ",
-                                  "СКОРОСТЬ", "НАДДУВ"};
-static const char *MID_VAL[] = {"9.8", "14.2", "92", "110", "1.2"};
-static const char *MID_UNIT[] = {"л/100км", "В", "°C", "км/ч", "бар"};
-static const int MID_N = 5;
-
-static const char *OK_TEXT[] = {"OK", "TPMS 2.1", "МАСЛО!"};
-static const int OK_N = 3;
-
-static const char *BOTL_VAL[] = {"5.2", "12.6", "0.8"};
-static const char *BOTL_UNIT[] = {"км", "В", "ч"};
-static const int BOTL_N = 3;
-
-static const char *BOTR_VAL[] = {"12.6", "82", "245"};
-static const char *BOTR_UNIT[] = {"В", "°C", "кПа"};
-static const int BOTR_N = 3;
-
-// ---------------------------------------------------------------- menu data
-enum Target : uint8_t {
-  TG_DETAIL,
-  TG_REF,
-  TG_GALLERY,
-  TG_DOORS,
-  TG_PDC,
-  TG_SUSP,
-  TG_LAUNCH,
-  TG_NAVI,
-  TG_PROFILES,
-  TG_BRIGHT,
-  TG_MSG,
-  TG_MENU_MSG,
-  TG_SERVICE,
-  TG_MAIN,
-};
-
-struct MenuItem {
-  const char *label;
-  Target target;
-  const char *arg;
-  const char *desc;
-};
-
-struct MenuSection {
-  const char *title;
-  const MenuItem *items;
-  uint8_t count;
-};
-
-static const MenuItem ITEMS_MEAS[] = {
-    {"Данные БК1", TG_DETAIL, nullptr, "Пробег, средний расход топлива и время в пути за поездку БК1."},
-    {"Данные БК2", TG_DETAIL, nullptr, "Вторая независимая поездка БК2."},
-    {"Общие данные", TG_DETAIL, nullptr, "Общий пробег, моточасы, средние значения."},
-    {"Дополн. данные", TG_DETAIL, nullptr, "Дополнительные параметры: температура масла, АКБ и т.п."},
-    {"Уровень масла", TG_DETAIL, nullptr, "Отображение уровня масла (при поддержке автомобилем)."},
-    {"Мощность", TG_DETAIL, nullptr, "Крутящий момент и мощность."},
-    {"Разгон", TG_DETAIL, nullptr, "Замеры разгона 0-100 км/ч и на участке."},
-    {"Графики", TG_DETAIL, nullptr, "Графики параметров в реальном времени."},
-    {"Приборы", TG_DETAIL, nullptr, "Экран приборов (стрелочные индикаторы)."},
-};
-
-static const MenuItem ITEMS_SET[] = {
-    {"Огр. скорости", TG_DETAIL, nullptr, "Порог предупреждения о превышении скорости."},
-    {"ЭКО режим", TG_DETAIL, nullptr, "Подсказки для экономичного вождения."},
-    {"Калибровка", TG_DETAIL, nullptr, "Калибровка МКПП (передаточные числа) и датчиков."},
-    {"Режим АКПП", TG_DETAIL, nullptr, "Выбор режима отображения АКПП (P-R-N-D и т.п.)."},
-    {"Перекл. передач", TG_DETAIL, nullptr, "Подсказки переключения передач."},
-    {"Навигация", TG_NAVI, nullptr, ""},
-    {"Кофе-брэйк", TG_DETAIL, nullptr, "Напоминание о перерыве в движении."},
-    {"Разное", TG_DETAIL, nullptr, "Таймаут сообщений, мигание иконок и др."},
-};
-
-static const MenuItem ITEMS_DESIGN[] = {
-    {"Профили", TG_PROFILES, nullptr, ""},
-    {"Подложка", TG_DETAIL, nullptr, "Выбор фоновой подложки основного экрана."},
-    {"Цвета", TG_DETAIL, nullptr, "Настройка цветов элементов интерфейса."},
-    {"Верхняя строка", TG_REF, "top", ""},
-    {"Средняя область", TG_REF, "middle", ""},
-    {"Область ОК", TG_REF, "ok", ""},
-    {"Нижняя область", TG_REF, "bottom", ""},
-    {"Гор. клавиши", TG_DETAIL, nullptr, "Назначение горячих клавиш: навигация, яркость, профили."},
-    {"Заставка", TG_DETAIL, nullptr, "Экран заставки при простое."},
-    {"Отключение", TG_DETAIL, nullptr, "Экран выключения."},
-    {"Ожидание", TG_DETAIL, nullptr, "Экран ожидания."},
-    {"Яркость", TG_BRIGHT, nullptr, ""},
-    {"Машина", TG_DETAIL, nullptr, "Изображение автомобиля для экрана дверей."},
-};
-
-static const MenuItem ITEMS_OBD[] = {
-    {"Выбор ECU", TG_DETAIL, nullptr, "Выбор диагностируемого блока управления."},
-    {"Блоки измерений", TG_DETAIL, nullptr, "Измеряемые величины выбранного ECU."},
-    {"Читать ошибки", TG_DETAIL, nullptr, "Чтение и расшифровка кодов неисправностей."},
-    {"Стереть ошибки", TG_DETAIL, nullptr, "Сброс кодов неисправностей."},
-    {"Данные OBD", TG_DETAIL, nullptr, "Поток данных OBD-II."},
-};
-
-static const MenuItem ITEMS_MSG[] = {
-    {"Список сообщений", TG_MENU_MSG, nullptr, ""},
-};
-
-static const MenuItem ITEMS_SYS[] = {
-    {"Язык", TG_DETAIL, nullptr, "Язык интерфейса (RU/EN)."},
-    {"Единицы", TG_DETAIL, nullptr, "Единицы измерения."},
-    {"Свет и обзор", TG_DETAIL, nullptr, "Настройки света и обзора."},
-    {"Комфорт", TG_DETAIL, nullptr, "Комфортные функции."},
-    {"TPMS", TG_DETAIL, nullptr, "Система контроля давления в шинах."},
-    {"Пневмоподв.", TG_SUSP, nullptr, ""},
-    {"КАН-монитор", TG_DETAIL, nullptr, "Монитор CAN-шины (отладка)."},
-    {"Скринсэйв", TG_DETAIL, nullptr, "Настройки скринсэйвера."},
-    {"МоторИнфо", TG_DETAIL, nullptr, "Информация о моторе."},
-    {"Прошивка", TG_DETAIL, nullptr, "Обновление прошивки."},
-    {"Debug", TG_DETAIL, nullptr, "Отладочный вывод."},
-};
-
-static const MenuItem ITEMS_SRV[] = {
-    {"Сервисные интервалы", TG_SERVICE, nullptr, ""},
-};
-
-static const MenuItem ITEMS_DEMO[] = {
-    {"Основной экран (живой)", TG_MAIN, nullptr, ""},
-    {"Двери", TG_DOORS, nullptr, ""},
-    {"Парктроники", TG_PDC, nullptr, ""},
-    {"Пневмоподвеска", TG_SUSP, nullptr, ""},
-    {"Launch Control", TG_LAUNCH, nullptr, ""},
-    {"Навигация", TG_NAVI, nullptr, ""},
-    {"Сообщение о неисправности", TG_MSG, nullptr, ""},
-    {"Яркость", TG_BRIGHT, nullptr, ""},
-    {"Профили", TG_PROFILES, nullptr, ""},
-};
-
-static const MenuItem ITEMS_REF[] = {
-    {"Все картинки (76)", TG_GALLERY, nullptr, ""},
-    {"Основной экран", TG_REF, "mainscreen", ""},
-    {"Верхняя строка", TG_REF, "top", ""},
-    {"Средняя область", TG_REF, "middle", ""},
-    {"Область ОК", TG_REF, "ok", ""},
-    {"Нижняя область", TG_REF, "bottom", ""},
-    {"Круиз-контроль", TG_REF, "cruise", ""},
-    {"Сообщения", TG_REF, "msg", ""},
-    {"Двери", TG_REF, "doors", ""},
-    {"Парктроники", TG_REF, "pdc", ""},
-    {"Пневмоподвеска", TG_REF, "susp", ""},
-    {"Launch Control", TG_REF, "launch", ""},
-    {"Навигация", TG_REF, "navi", ""},
-    {"Меню", TG_REF, "menu", ""},
-    {"Сервис", TG_REF, "service", ""},
-    {"Яркость", TG_REF, "bright", ""},
-    {"Профили", TG_REF, "profiles", ""},
-};
-
-static const MenuSection SECTIONS[] = {
-    {"Измерения", ITEMS_MEAS, (uint8_t)(sizeof(ITEMS_MEAS) / sizeof(ITEMS_MEAS[0]))},
-    {"Параметры", ITEMS_SET, (uint8_t)(sizeof(ITEMS_SET) / sizeof(ITEMS_SET[0]))},
-    {"Графика", ITEMS_DESIGN, (uint8_t)(sizeof(ITEMS_DESIGN) / sizeof(ITEMS_DESIGN[0]))},
-    {"Диагностика", ITEMS_OBD, (uint8_t)(sizeof(ITEMS_OBD) / sizeof(ITEMS_OBD[0]))},
-    {"Сообщения", ITEMS_MSG, (uint8_t)(sizeof(ITEMS_MSG) / sizeof(ITEMS_MSG[0]))},
-    {"Служебные", ITEMS_SYS, (uint8_t)(sizeof(ITEMS_SYS) / sizeof(ITEMS_SYS[0]))},
-    {"Сервис", ITEMS_SRV, (uint8_t)(sizeof(ITEMS_SRV) / sizeof(ITEMS_SRV[0]))},
-    {"Демо", ITEMS_DEMO, (uint8_t)(sizeof(ITEMS_DEMO) / sizeof(ITEMS_DEMO[0]))},
-    {"Референсы", ITEMS_REF, (uint8_t)(sizeof(ITEMS_REF) / sizeof(ITEMS_REF[0]))},
-};
-static const int SECTION_COUNT = (int)(sizeof(SECTIONS) / sizeof(SECTIONS[0]));
-
-// ---------------------------------------------------------------- ref groups
-static const char *const STEMS_TOP[] = {"top_1", "top_2"};
-static const char *const STEMS_MIDDLE[] = {
-    "1",  "2",  "3",  "4",  "5",  "6",  "7",  "8",  "9",  "10", "11",
-    "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"};
-static const char *const STEMS_OK[] = {"ok_area", "msg_1", "msg_2", "msg_3_", "sys_msg_ok_"};
-static const char *const STEMS_BOTTOM[] = {"bottom_", "lowrange_"};
-static const char *const STEMS_DOORS[] = {"doors_"};
-static const char *const STEMS_PDC[] = {"pdc_1", "pdc_2"};
-static const char *const STEMS_SUSP[] = {"suspension2"};
-static const char *const STEMS_LAUNCH[] = {"launch_1_", "launch_2_", "launch_3_"};
-static const char *const STEMS_NAVI[] = {
-    "navi_",
-    "navi_mono_1", "navi_mono_2", "navi_mono_3", "navi_mono_4", "navi_mono_5",
-    "navi_color_1", "navi_color_2", "navi_color_3", "navi_color_4", "navi_color_5",
-    "navi_bap_1_1", "navi_bap_1_2", "navi_bap_1_3", "navi_bap_1_4", "navi_bap_1_5",
-    "navi_bap_2_1", "navi_bap_2_2", "navi_bap_2_3", "navi_bap_2_4", "navi_bap_2_5",
-    "navi_bap_3_1", "navi_bap_3_2", "navi_bap_3_3", "navi_bap_3_4", "navi_bap_3_5"};
-static const char *const STEMS_MSG[] = {"sys_msg_", "sys_msg_ok_"};
-static const char *const STEMS_MENU_MSG[] = {"menu_ok_message", "sys_msg_", "sys_msg_ok_"};
-static const char *const STEMS_SERVICE[] = {"menu_service_1", "menu_service_2", "menu_service_3",
-                                            "menu_service_4", "menu_service_5"};
-static const char *const STEMS_BRIGHT[] = {"backlight"};
-static const char *const STEMS_PROFILES[] = {"profile_select"};
-static const char *const STEMS_CRUISE[] = {"cruise_"};
-static const char *const STEMS_MENU[] = {"menu"};
-static const char *const STEMS_MAINSCREEN[] = {"mainscreen"};
-
-// ---------------------------------------------------------------- forward decls
-static void goMain();
-static void goMenu();
-static void openSubmenu(int section);
-static void openItem(const MenuItem &it);
-static void openStems(const char *const *stems, int n, const char *title, int back);
-static void openRefGroup(const char *key, int back);
-static void openGallery(int back);
-static void render();
-static void onTap(uint16_t x, uint16_t y);
-static void onLong(uint16_t x, uint16_t y);
-
-// ---------------------------------------------------------------- navigation helpers
-static void goMain() {
-  s_screen = SCR_MAIN;
-  s_dirty = true;
-}
-
-static void goMenu() {
-  s_screen = SCR_MENU;
-  s_dirty = true;
-}
-
-static void openStems(const char *const *stems, int n, const char *title, int back) {
-  s_refCount = 0;
-  for (int i = 0; i < n && s_refCount < MAX_REF_LIST; i++) {
-    int idx = refFind(stems[i]);
-    if (idx >= 0) s_refIdx[s_refCount++] = idx;
-  }
-  s_refPos = 0;
-  s_refTitle = title;
-  s_refBack = back;
-  if (s_refCount == 0) {
-    s_screen = (Screen)back;
-    s_dirty = true;
-  } else {
-    s_screen = SCR_REF;
-    s_dirty = true;
-  }
-}
-
-static void openGallery(int back) {
-  s_refCount = 0;
-  for (int i = 0; i < refCount() && s_refCount < MAX_REF_LIST; i++) {
-    s_refIdx[s_refCount++] = i;
-  }
-  s_refPos = 0;
-  s_refTitle = "Все референсы";
-  s_refBack = back;
-  s_screen = SCR_REF;
-  s_dirty = true;
-}
-
-static void openRefGroup(const char *key, int back) {
-  if (!strcmp(key, "top")) {
-    openStems(STEMS_TOP, 2, "Верхняя строка", back);
-  } else if (!strcmp(key, "middle")) {
-    openStems(STEMS_MIDDLE, 22, "Средняя область", back);
-  } else if (!strcmp(key, "ok")) {
-    openStems(STEMS_OK, 5, "Область ОК", back);
-  } else if (!strcmp(key, "bottom")) {
-    openStems(STEMS_BOTTOM, 2, "Нижняя область", back);
-  } else if (!strcmp(key, "doors")) {
-    openStems(STEMS_DOORS, 1, "Отображение дверей", back);
-  } else if (!strcmp(key, "pdc")) {
-    openStems(STEMS_PDC, 2, "Парктроники", back);
-  } else if (!strcmp(key, "susp")) {
-    openStems(STEMS_SUSP, 1, "Пневмоподвеска", back);
-  } else if (!strcmp(key, "launch")) {
-    openStems(STEMS_LAUNCH, 3, "Launch Control", back);
-  } else if (!strcmp(key, "navi")) {
-    openStems(STEMS_NAVI, (int)(sizeof(STEMS_NAVI) / sizeof(STEMS_NAVI[0])), "Навигация", back);
-  } else if (!strcmp(key, "msg")) {
-    openStems(STEMS_MSG, 2, "Сообщения", back);
-  } else if (!strcmp(key, "menu_msg")) {
-    openStems(STEMS_MENU_MSG, 3, "Меню - Сообщения", back);
-  } else if (!strcmp(key, "service")) {
-    openStems(STEMS_SERVICE, 5, "Сервис", back);
-  } else if (!strcmp(key, "bright")) {
-    openStems(STEMS_BRIGHT, 1, "Яркость", back);
-  } else if (!strcmp(key, "profiles")) {
-    openStems(STEMS_PROFILES, 1, "Профили", back);
-  } else if (!strcmp(key, "cruise")) {
-    openStems(STEMS_CRUISE, 1, "Круиз-контроль", back);
-  } else if (!strcmp(key, "menu")) {
-    openStems(STEMS_MENU, 1, "Меню", back);
-  } else if (!strcmp(key, "mainscreen")) {
-    openStems(STEMS_MAINSCREEN, 1, "Основной экран", back);
-  }
-}
-
-static void applyBrightness() {
-  int v = s_brightness;
-  if (v < 5) v = 5;
-  if (v > 100) v = 100;
-  int pwm = 25 + (v - 5) * 230 / 95;
-  analogWrite(LCD_BL, pwm);
-}
-
-static void openItem(const MenuItem &it) {
-  s_specialBack = SCR_SUBMENU;
-  switch (it.target) {
-    case TG_DETAIL:
-      s_detailTitle = it.label;
-      s_detailDesc = it.desc ? it.desc : "";
-      s_screen = SCR_DETAIL;
-      break;
-    case TG_REF:
-      openRefGroup(it.arg, SCR_SUBMENU);
-      break;
-    case TG_GALLERY:
-      openGallery(SCR_SUBMENU);
-      break;
-    case TG_DOORS:
-      openRefGroup("doors", SCR_SUBMENU);
-      break;
-    case TG_PDC:
-      openRefGroup("pdc", SCR_SUBMENU);
-      break;
-    case TG_SUSP:
-      openRefGroup("susp", SCR_SUBMENU);
-      break;
-    case TG_LAUNCH:
-      openRefGroup("launch", SCR_SUBMENU);
-      break;
-    case TG_NAVI:
-      openRefGroup("navi", SCR_SUBMENU);
-      break;
-    case TG_PROFILES:
-      openRefGroup("profiles", SCR_SUBMENU);
-      break;
-    case TG_BRIGHT:
-      s_screen = SCR_BRIGHT;
-      break;
-    case TG_MSG:
-      openRefGroup("msg", SCR_SUBMENU);
-      break;
-    case TG_MENU_MSG:
-      openRefGroup("menu_msg", SCR_SUBMENU);
-      break;
-    case TG_SERVICE:
-      openRefGroup("service", SCR_SUBMENU);
-      break;
-    case TG_MAIN:
-      s_screen = SCR_MAIN;
-      break;
-  }
-  s_dirty = true;
-}
-
-static void openSubmenu(int section) {
-  if (section < 0 || section >= SECTION_COUNT) return;
-  s_section = section;
-  s_subScroll = 0;
-  s_screen = SCR_SUBMENU;
-  s_dirty = true;
-}
-
-// ---------------------------------------------------------------- render: main screen
-static void renderMain() {
-  gfx->fillScreen(COL_BG);
-
-  // ---- top area
-  gfx->fillRect(0, 0, LCD_W, 44, COL_PANEL);
-  drawText(10, 12, TOP_L[s_topIdx], font16, COL_TEXT);
-  drawTextR(310, 12, TOP_R[s_topIdx], font16, COL_ACCENT);
-  gfx->drawFastHLine(0, 44, LCD_W, COL_LINE);
-
-  // ---- middle area
-  drawText(10, 54, "СРЕДНЯЯ ОБЛАСТЬ", font12, COL_DIM);
-  drawTextR(310, 54, "NAVI", font12, COL_GREEN);
-  drawTextC(160, 100, MID_VAL[s_midIdx], font32, COL_TEXT);
-  drawTextC(160, 142, MID_UNIT[s_midIdx], font24, COL_ACCENT);
-  drawTextC(160, 182, MID_LABEL[s_midIdx], font16, COL_DIM);
-  gfx->drawFastHLine(30, 222, 260, COL_LINE);
-  drawTextC(160, 240, "КРУИЗ 110 км/ч", font16, COL_GREEN);
-  drawTextC(160, 268, "меню: СБРОС", font12, COL_DIM);
-  gfx->drawFastHLine(0, 300, LCD_W, COL_LINE);
-
-  // ---- OK area
-  gfx->fillRect(0, 301, LCD_W, 44, COL_PANEL);
-  if (s_okFocus) drawText(8, 315, "→", font16, COL_YELLOW);
-  uint16_t okCol = (s_okIdx == 0) ? COL_GREEN : COL_RED;
-  if (s_okIdx == 0)
-    drawTextC(160, 315, "OK", font16, okCol);
-  else
-    drawTextC(160, 315, OK_TEXT[s_okIdx], font16, okCol);
-  gfx->drawFastHLine(0, 345, LCD_W, COL_LINE);
-
-  // ---- bottom area
-  gfx->fillRect(0, 346, LCD_W, 78, COL_BG);
-  drawTextC(160, 354, "D", font32, COL_TEXT);
-  drawText(12, 354, BOTL_VAL[s_botLIdx], font24, COL_TEXT);
-  drawText(12, 386, BOTL_UNIT[s_botLIdx], font12, COL_DIM);
-  drawTextR(308, 354, BOTR_VAL[s_botRIdx], font24, COL_TEXT);
-  drawTextR(308, 386, BOTR_UNIT[s_botRIdx], font12, COL_DIM);
-  gfx->drawFastHLine(0, 422, LCD_W, COL_LINE);
-
-  // ---- touch stand-in for ▲ / ▼ / СБРОС
-  drawBtn(4, 430, 100, 44, "▲", font24, COL_BTN, COL_TEXT, COL_LINE);
-  drawBtn(110, 430, 100, 44, "▼", font24, COL_BTN, COL_TEXT, COL_LINE);
-  drawBtn(216, 430, 100, 44, "СБРОС", font16, COL_BTN_HOT, COL_TEXT, COL_ACCENT);
-}
-
-static void mainUp() {
-  if (s_okFocus) {
-    s_okIdx = (s_okIdx + 1) % OK_N;
-  } else {
-    s_midIdx = (s_midIdx + 1) % MID_N;
-  }
-  s_dirty = true;
-}
-
-static void mainDown() {
-  if (s_okFocus) {
-    s_okIdx = (s_okIdx + OK_N - 1) % OK_N;
-  } else {
-    s_midIdx = (s_midIdx + MID_N - 1) % MID_N;
-  }
-  s_dirty = true;
-}
-
-// Touch stand-in for the steering-wheel "СБРОС" button: opens the ColorMFA menu.
-// (In production this is a CAN button; IDs are TBD.)
-static void mainReset() { goMenu(); }
-
-static void mainTap(uint16_t x, uint16_t y) {
-  if (inRect(x, y, 4, 430, 100, 44)) {
-    mainUp();
-  } else if (inRect(x, y, 110, 430, 100, 44)) {
-    mainDown();
-  } else if (inRect(x, y, 216, 430, 100, 44)) {
-    mainReset();
-  } else if (y < 44) {
-    s_topIdx = (s_topIdx + 1) % TOP_N;
-    s_dirty = true;
-  } else if (y < 300) {
-    s_midIdx = (s_midIdx + 1) % MID_N;
-    s_dirty = true;
-  } else if (y < 345) {
-    s_okFocus = !s_okFocus;
-    s_okFocusMs = millis();
-    s_dirty = true;
-  } else if (y < 422) {
-    if (x < 160) {
-      s_botLIdx = (s_botLIdx + 1) % BOTL_N;
-    } else {
-      s_botRIdx = (s_botRIdx + 1) % BOTR_N;
-    }
-    s_dirty = true;
-  }
-}
-
-// ---------------------------------------------------------------- render: list screens
-#define LIST_Y 50
-#define ROW_H 44
-#define VIS_ROWS 8
-
-static void renderHeader(const char *title) {
-  gfx->fillRect(0, 0, LCD_W, 44, COL_PANEL);
-  drawText(12, 10, title, font24, COL_TEXT);
-  gfx->drawFastHLine(0, 44, LCD_W, COL_LINE);
-}
-
-static void renderList(const char *title, const char *const *labels, int count, int scroll) {
-  gfx->fillScreen(COL_BG);
-  renderHeader(title);
-
-  for (int i = 0; i < VIS_ROWS; i++) {
-    int idx = scroll + i;
-    if (idx >= count) break;
-    int y = LIST_Y + i * ROW_H;
-    gfx->fillRoundRect(6, y, 250, 40, 6, COL_PANEL2);
-    gfx->drawRoundRect(6, y, 250, 40, 6, COL_LINE);
-    const char *lbl = labels[idx];
-    if (textW(lbl, font16) <= 214) {
-      drawText(16, y + (40 - font16.lineHeight) / 2, lbl, font16, COL_TEXT);
-    } else {
-      drawText(16, y + (40 - font12.lineHeight) / 2, lbl, font12, COL_TEXT);
-    }
-    drawTextR(248, y + 12, ">", font16, COL_ACCENT);
-  }
-
-  if (scroll > 0) {
-    drawBtn(262, 50, 52, 120, "▲", font24, COL_BTN, COL_TEXT, COL_LINE);
-  }
-  if (scroll + VIS_ROWS < count) {
-    drawBtn(262, 270, 52, 120, "▼", font24, COL_BTN, COL_TEXT, COL_LINE);
-  }
-  char pos[24];
-  snprintf(pos, sizeof(pos), "%d/%d", count ? (scroll + 1) : 0, count);
-  drawTextC(288, 210, pos, font12, COL_DIM);
-
-  drawBtn(6, 424, 308, 44, "НАЗАД", font16, COL_BTN, COL_TEXT, COL_LINE);
-}
-
-static void listTap(uint16_t x, uint16_t y, int count, int &scroll, int &outIndex) {
-  outIndex = -1;
-  if (inRect(x, y, 6, 424, 308, 44)) {
-    if (s_screen == SCR_SUBMENU) {
-      goMenu();
-    } else {
-      goMain();
+    if (ev == EV_CLICK || ev == EV_REPEAT) {
+      int cnt = nameCharCount();
+      int v = (int)s_nameCp[g_ui.editNamePos] + (btn == BTN_UP ? -1 : 1);
+      v %= cnt;
+      if (v < 0) v += cnt;
+      s_nameCp[g_ui.editNamePos] = (uint8_t)v;
+      g_ui.editNameCharIdx = (uint8_t)v;
+      g_ui.dirty = true;
     }
     return;
   }
-  if (x >= 262 && x < 314) {
-    if (y >= 50 && y < 170) {
-      if (scroll > 0) scroll--;
-      s_dirty = true;
+  if (btn == BTN_RESET) {
+    if (ev == EV_LONG) {
+      saveNameEditor();
       return;
     }
-    if (y >= 270 && y < 390) {
-      int maxScroll = count - VIS_ROWS;
-      if (maxScroll < 0) maxScroll = 0;
-      if (scroll < maxScroll) scroll++;
-      s_dirty = true;
+    if (ev == EV_CLICK) {
+      if (g_ui.editNamePos >= NAME_POS_MAX) {
+        saveNameEditor();
+      } else {
+        g_ui.editNamePos++;
+        g_ui.editNameCharIdx = s_nameCp[g_ui.editNamePos];
+        g_ui.dirty = true;
+      }
       return;
     }
   }
-  if (y >= LIST_Y && y < LIST_Y + VIS_ROWS * ROW_H) {
-    int row = (y - LIST_Y) / ROW_H;
-    int idx = scroll + row;
-    if (idx < count) outIndex = idx;
-  }
 }
 
-static void menuTap(uint16_t x, uint16_t y) {
-  int idx = -1;
-  listTap(x, y, SECTION_COUNT, s_menuScroll, idx);
-  if (idx >= 0) openSubmenu(idx);
+// ---------------------------------------------------------------- overlays input
+static void selectProfileStep(int dir) {
+  int n = 0;
+  int order[MAX_PROFILES];
+  for (uint8_t i = 0; i < MAX_PROFILES; i++)
+    if (g_cfg.profiles[i].used) order[n++] = i;
+  if (n == 0) { g_ui.profileCursor = 0; return; }
+  int cur = 0;
+  for (int k = 0; k < n; k++) if (order[k] == g_ui.profileCursor) cur = k;
+  if (cur < 0 || cur >= n) cur = 0;
+  cur = (cur + dir + n) % n;
+  g_ui.profileCursor = (uint8_t)order[cur];
 }
 
-static void submenuTap(uint16_t x, uint16_t y) {
-  const MenuSection &sec = SECTIONS[s_section];
-  int idx = -1;
-  listTap(x, y, sec.count, s_subScroll, idx);
-  if (idx >= 0) openItem(sec.items[idx]);
+static void selectProfileInit() {
+  for (uint8_t i = 0; i < MAX_PROFILES; i++)
+    if (g_cfg.profiles[i].used) { g_ui.profileCursor = i; return; }
+  g_ui.profileCursor = 0;
 }
 
-// ---------------------------------------------------------------- render: detail
-static void renderDetail() {
-  gfx->fillScreen(COL_BG);
-  renderHeader(s_detailTitle);
-  drawWrapped(12, 64, 296, s_detailDesc, font16, COL_TEXT, 6);
-  drawTextC(160, 390, "Раздел меню ColorMFA", font12, COL_DIM);
-  drawBtn(6, 424, 308, 44, "НАЗАД", font16, COL_BTN, COL_TEXT, COL_LINE);
+static void ackPopup() {
+  uint32_t now = millis();
+  if (g_ui.msgPopupIdx < g_ui.msgCount) g_ui.messages[g_ui.msgPopupIdx].acked = true;
+  closeOverlay();
+  showNextPopup(now);
 }
 
-// ---------------------------------------------------------------- render: reference viewer
-static void renderRef() {
-  gfx->fillScreen(COL_BG);
-  bool ok = false;
-  if (s_refPos >= 0 && s_refPos < s_refCount) ok = refDraw(s_refIdx[s_refPos]);
-  if (!ok) {
-    gfx->fillScreen(COL_BG);
-    drawTextC(160, 140, "Референс недоступен", font16, COL_TEXT);
-    drawTextC(160, 175, "Загрузите файловую систему:", font12, COL_DIM);
-    drawTextC(160, 197, "pio run -t uploadfs", font16, COL_ACCENT);
-    drawTextC(160, 230, "(LittleFS, /ref/*.jpg)", font12, COL_DIM);
-  }
-
-  // top bar
-  gfx->fillRect(0, 0, LCD_W, 36, COL_PANEL);
-  gfx->drawFastHLine(0, 36, LCD_W, COL_LINE);
-  const char *title = (s_refPos >= 0 && s_refPos < s_refCount) ? refTitle(s_refIdx[s_refPos]) : "";
-  if (textW(title, font16) <= 230) {
-    drawText(8, 9, title, font16, COL_TEXT);
-  } else {
-    drawText(8, 11, title, font12, COL_TEXT);
-  }
-  char cnt[24];
-  snprintf(cnt, sizeof(cnt), "%d/%d", s_refCount ? (s_refPos + 1) : 0, s_refCount);
-  drawTextR(312, 12, cnt, font12, COL_ACCENT);
-
-  // bottom bar
-  gfx->fillRect(0, 436, LCD_W, 44, COL_PANEL);
-  gfx->drawFastHLine(0, 436, LCD_W, COL_LINE);
-  drawBtn(4, 442, 96, 32, "НАЗАД", font12, COL_BTN, COL_TEXT, COL_LINE);
-  drawBtn(104, 442, 64, 32, "←", font16, COL_BTN, COL_TEXT, COL_LINE);
-  drawBtn(172, 442, 64, 32, "→", font16, COL_BTN, COL_TEXT, COL_LINE);
-  if (s_refCount > 1 && textW(s_refTitle, font12) <= 78) {
-    drawTextC(278, 451, s_refTitle, font12, COL_DIM);
-  }
-}
-
-static void refTap(uint16_t x, uint16_t y) {
-  if (inRect(x, y, 4, 442, 96, 32)) {
-    s_screen = (Screen)s_refBack;
-    s_dirty = true;
-    return;
-  }
-  if (inRect(x, y, 104, 442, 64, 32) || (y < 436 && x < 80)) {
-    if (s_refPos > 0) s_refPos--;
-    s_dirty = true;
-    return;
-  }
-  if (inRect(x, y, 172, 442, 64, 32) || (y < 436 && x > 240)) {
-    if (s_refPos + 1 < s_refCount) s_refPos++;
-    s_dirty = true;
+static void showNextPopup(uint32_t now) {
+  if (g_ui.screen != SCR_MAIN || g_ui.overlay != OV_NONE) return;
+  for (uint8_t i = 0; i < g_ui.msgCount; i++) {
+    Message &m = g_ui.messages[i];
+    if (!m.popup || m.acked) continue;
+    if (m.expireMs != 0 && now >= m.expireMs) { m.acked = true; continue; }
+    g_ui.msgPopupIdx = i;
+    openOverlay(OV_MSG_POPUP);
     return;
   }
 }
 
-// ---------------------------------------------------------------- render: brightness
-static void renderBright() {
-  gfx->fillScreen(COL_BG);
-  renderHeader("Яркость");
-
-  char val[16];
-  snprintf(val, sizeof(val), "%d%%", s_brightness);
-  drawTextC(160, 110, val, font32, COL_TEXT);
-
-  int barX = 24, barY = 190, barW = 272, barH = 18;
-  gfx->fillRoundRect(barX, barY, barW, barH, 6, COL_PANEL2);
-  int fillW = (barW - 4) * s_brightness / 100;
-  if (fillW > 0) gfx->fillRoundRect(barX + 2, barY + 2, fillW, barH - 4, 4, COL_ACCENT);
-  gfx->drawRoundRect(barX, barY, barW, barH, 6, COL_LINE);
-
-  drawTextC(160, 240, "ручной режим (тест)", font12, COL_DIM);
-  drawTextC(160, 280, "← меньше      больше →", font12, COL_DIM);
-
-  drawBtn(24, 330, 120, 52, "-", font32, COL_BTN, COL_TEXT, COL_LINE);
-  drawBtn(176, 330, 120, 52, "+", font32, COL_BTN, COL_TEXT, COL_LINE);
-  drawBtn(6, 424, 308, 44, "НАЗАД", font16, COL_BTN, COL_TEXT, COL_LINE);
+static bool overlayHandle(uint8_t btn, uint8_t ev, uint32_t now) {
+  switch (g_ui.overlay) {
+    case OV_BRIGHTNESS:
+      if (btn == BTN_UP || btn == BTN_DOWN) {
+        if ((ev == EV_CLICK || ev == EV_REPEAT) && g_cfg.brightnessMode == 0) {
+          int v = (int)g_cfg.brightnessManual + (btn == BTN_UP ? 5 : -5);
+          v = constrain(v, 0, 100);
+          g_cfg.brightnessManual = (uint8_t)v;
+          g_ui.brightSlider = (uint8_t)v;
+          g_ui.brightHideMs = now;
+          g_ui.cfgDirty = true;
+          applyBrightness((uint8_t)v);
+          g_ui.dirty = true;
+        }
+        return true;
+      }
+      if (btn == BTN_RESET) { closeOverlay(); return true; }
+      return true;
+    case OV_PROFILES:
+      if (btn == BTN_UP || btn == BTN_DOWN) {
+        if (ev == EV_CLICK || ev == EV_REPEAT) {
+          selectProfileStep(btn == BTN_UP ? -1 : 1);
+          g_ui.dirty = true;
+        }
+        return true;
+      }
+      if (btn == BTN_RESET) {
+        if (ev == EV_LONG) { closeOverlay(); return true; }
+        if (ev == EV_CLICK) {
+          if (g_ui.profileCursor < MAX_PROFILES && g_cfg.profiles[g_ui.profileCursor].used) {
+            profileRestore(g_ui.profileCursor);
+            themeApply();
+            applyBrightness(brightnessPercent());
+            g_ui.cfgDirty = false;
+            pushMessage(IC_INFO, "Профиль загружен", 0, 2, false);
+          }
+          closeOverlay();
+          return true;
+        }
+        return true;
+      }
+      return true;
+    case OV_MSG_POPUP:
+      if (btn == BTN_RESET && (ev == EV_CLICK || ev == EV_LONG)) {
+        ackPopup();
+        return true;
+      }
+      return true;
+    case OV_DOORS:
+    case OV_PDC:
+    case OV_SUSPENSION:
+    case OV_NAVI:
+    case OV_LAUNCH:
+    case OV_WAITING:
+    case OV_POWEROFF:
+      if (btn == BTN_RESET && (ev == EV_CLICK || ev == EV_LONG)) { closeOverlay(); return true; }
+      return true;
+    default:
+      return false;
+  }
 }
 
-static void brightTap(uint16_t x, uint16_t y) {
-  if (inRect(x, y, 6, 424, 308, 44)) {
-    s_screen = (Screen)s_specialBack;
-    s_dirty = true;
-    return;
-  }
-  if (inRect(x, y, 24, 330, 120, 52)) {
-    s_brightness -= 5;
-    if (s_brightness < 5) s_brightness = 5;
-    applyBrightness();
-    s_dirty = true;
-    return;
-  }
-  if (inRect(x, y, 176, 330, 120, 52)) {
-    s_brightness += 5;
-    if (s_brightness > 100) s_brightness = 100;
-    applyBrightness();
-    s_dirty = true;
-    return;
-  }
-  if (y >= 190 && y < 208) {
-    s_brightness = (x - 24) * 100 / 272;
-    if (s_brightness < 5) s_brightness = 5;
-    if (s_brightness > 100) s_brightness = 100;
-    applyBrightness();
-    s_dirty = true;
-  }
-}
-
-// ---------------------------------------------------------------- render: boot
-static void renderBoot() {
-  gfx->fillScreen(COL_BG);
-  gfx->fillRect(0, 0, LCD_W, 6, COL_ACCENT);
-  drawTextC(160, 78, "CAYENNE 955", font32, COL_TEXT);
-  drawTextC(160, 120, "ColorMFA", font32, COL_ACCENT);
-  drawTextC(160, 166, "тестовый скелет", font24, COL_DIM);
-  gfx->drawFastHLine(40, 208, 240, COL_LINE);
-  drawTextC(160, 224, "JC3248W535C_I_Y  ESP32-S3", font16, COL_TEXT);
-  drawTextC(160, 252, "LCD AXS15231B QSPI 320x480", font12, COL_DIM);
-  drawTextC(160, 270, "Touch AXS15231B I2C 0x3B (тест)", font12, COL_DIM);
-  drawTextC(160, 288, "CAN WVCMCU-230  TX17 RX18  500k", font12, COL_DIM);
-  drawTextC(160, 306, "Flash 16MB  PSRAM 8MB  TE38", font12, COL_DIM);
-  drawTextC(160, 360, "Коснитесь экрана", font16, COL_YELLOW);
-  drawTextC(160, 448, "референсы: docs/reference/interface", font12, COL_DIM);
-}
-
-// ---------------------------------------------------------------- render dispatch
-static void render() {
-  switch (s_screen) {
-    case SCR_BOOT:
-      renderBoot();
-      break;
-    case SCR_MAIN:
-      renderMain();
-      break;
-    case SCR_MENU: {
-      const char *labels[24];
-      int n = SECTION_COUNT;
-      if (n > 24) n = 24;
-      for (int i = 0; i < n; i++) labels[i] = SECTIONS[i].title;
-      renderList("МЕНЮ", labels, n, s_menuScroll);
-      break;
-    }
-    case SCR_SUBMENU: {
-      const MenuSection &sec = SECTIONS[s_section];
-      const char *labels[32];
-      int n = sec.count;
-      if (n > 32) n = 32;
-      for (int i = 0; i < n; i++) labels[i] = sec.items[i].label;
-      renderList(sec.title, labels, n, s_subScroll);
-      break;
-    }
-    case SCR_DETAIL:
-      renderDetail();
-      break;
-    case SCR_REF:
-      renderRef();
-      break;
-    case SCR_BRIGHT:
-      renderBright();
-      break;
-  }
-  gfx->flush();
-}
-
-// ---------------------------------------------------------------- input
-static void onTap(uint16_t x, uint16_t y) {
-  switch (s_screen) {
-    case SCR_BOOT:
-      goMain();
-      break;
-    case SCR_MAIN:
-      mainTap(x, y);
-      break;
-    case SCR_MENU:
-      menuTap(x, y);
-      break;
-    case SCR_SUBMENU:
-      submenuTap(x, y);
-      break;
-    case SCR_DETAIL:
-      if (y >= 420) {
-        s_screen = SCR_SUBMENU;
-        s_dirty = true;
+// ---------------------------------------------------------------- hotkeys / main screen input
+static void doHotkey(uint8_t btn) {
+  uint8_t hk = btn < BTN_COUNT ? g_cfg.hotkey[btn] : (uint8_t)HK_OFF;
+  switch (hk) {
+    case HK_NAVI:
+      if (g_cfg.naviEnabled && g_veh.st.naviActive) {
+        if (g_ui.overlay == OV_NAVI) closeOverlay();
+        else openOverlay(OV_NAVI);
+      } else {
+        pushMessage(IC_INFO, "Нет данных навигации", 0, 2, false);
       }
       break;
-    case SCR_REF:
-      refTap(x, y);
+    case HK_BRIGHTNESS:
+      openOverlay(OV_BRIGHTNESS);
       break;
-    case SCR_BRIGHT:
-      brightTap(x, y);
+    case HK_PROFILES:
+      openOverlay(OV_PROFILES);
+      break;
+    case HK_SCREENOFF:
+      openOverlay(OV_SCREENOFF);
+      break;
+    default:
       break;
   }
 }
 
-static void onLong(uint16_t x, uint16_t y) {
-  if (s_screen == SCR_MAIN && y >= 44 && y < 300) {
-    openRefGroup("navi", SCR_MAIN);
+static uint8_t midCount() {
+  uint8_t tmp[32];
+  return buildParamList(g_cfg.midMask, tmp, 32, true);
+}
+
+static void mainCycleParam(int dir, uint32_t now) {
+  uint8_t n = midCount();
+  if (n == 0) return;
+  g_ui.mainParamIdx = modIdx((int)g_ui.mainParamIdx + dir, n);
+  g_ui.mainEffect = 1;
+  g_ui.animMs = now;
+  g_ui.dirty = true;
+}
+
+static void mainCycleOk(int dir) {
+  uint8_t tmp[32];
+  uint8_t n = buildParamList(g_cfg.okMask, tmp, 32, false);
+  if (n == 0) return;
+  g_ui.okParamIdx = modIdx((int)g_ui.okParamIdx + dir, n);
+  g_ui.okFocusMs = millis();
+  g_ui.dirty = true;
+}
+
+static void mainHandle(uint8_t btn, uint8_t ev, uint32_t now) {
+  if (btn == BTN_UP || btn == BTN_DOWN) {
+    int dir = btn == BTN_UP ? -1 : 1;
+    if (ev == EV_LONG) {
+      if (g_ui.okFocus) { g_ui.okFocus = false; g_ui.dirty = true; }
+      else doHotkey(btn);
+      return;
+    }
+    if (ev == EV_CLICK || ev == EV_REPEAT) {
+      if (g_ui.okFocus) mainCycleOk(dir);
+      else mainCycleParam(dir, now);
+      return;
+    }
+    return;
+  }
+  if (btn == BTN_RESET) {
+    if (ev == EV_LONG) {
+      if (g_ui.okFocus) { g_ui.okFocus = false; g_ui.dirty = true; }
+      else doHotkey(BTN_RESET);
+      return;
+    }
+    if (ev == EV_CLICK) {
+      if (g_ui.okFocus) {
+        g_ui.okFocus = false;
+        navPush(SCR_MENU_MAIN);
+      } else if (okCanFocus()) {
+        g_ui.okFocus = true;
+        g_ui.okFocusMs = now;
+        g_ui.dirty = true;
+      } else {
+        navPush(SCR_MENU_MAIN);
+      }
+    }
   }
 }
 
+// ---------------------------------------------------------------- dialog input
+static void dialogHandle(uint8_t btn, uint8_t ev) {
+  DialogState &d = g_ui.dialog;
+  bool two = d.actionYes != 0;
+  if (btn == BTN_UP || btn == BTN_DOWN) {
+    if ((ev == EV_CLICK || ev == EV_REPEAT) && two) {
+      d.choice = d.choice ? 0 : 1;
+      g_ui.dirty = true;
+    }
+    return;
+  }
+  if (btn == BTN_RESET) {
+    if (ev == EV_LONG) {
+      d.active = false;
+      g_ui.dirty = true;
+      return;
+    }
+    if (ev == EV_CLICK) {
+      uint16_t act = d.actionYes;
+      int16_t arg = d.arg;
+      uint8_t choice = d.choice;
+      d.active = false;
+      g_ui.dirty = true;
+      if (act != 0 && choice == 0) executeAction(act, arg, 0);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- button dispatch
+static void handleButton(uint8_t btn, uint8_t ev) {
+  uint32_t now = millis();
+  if (btn >= BTN_COUNT) return;
+  if (g_ui.editNameMode && !nameActive) initNameEditor();
+  if (!g_ui.editNameMode) nameActive = false;
+
+  // Splash: any press skips it.
+  if (g_ui.screen == SCR_SPLASH) {
+    if (ev == EV_CLICK || ev == EV_LONG) {
+      uiSetScreen(SCR_MAIN);
+    }
+    return;
+  }
+
+  // Screen off / screensaver: any click wakes and is consumed.
+  if (g_ui.overlay == OV_SCREENOFF || g_ui.overlay == OV_SCREENSAVER) {
+    if (ev == EV_CLICK || ev == EV_LONG) {
+      wakeScreen();
+      g_ui.lastActivityMs = now;
+    }
+    return;
+  }
+
+  if (g_ui.overlay != OV_NONE) {
+    if (overlayHandle(btn, ev, now)) {
+      g_ui.lastActivityMs = now;
+      return;
+    }
+  }
+
+  if (g_ui.dialog.active) {
+    dialogHandle(btn, ev);
+    g_ui.lastActivityMs = now;
+    return;
+  }
+
+  if (g_ui.editNameMode) {
+    handleNameEditor(btn, ev);
+    g_ui.lastActivityMs = now;
+    return;
+  }
+
+  if (g_ui.screen == SCR_MAIN) {
+    mainHandle(btn, ev, now);
+  } else if (g_ui.screen == SCR_PICKER) {
+    pickerHandle(btn, ev);
+  } else if (isMenuScreen(g_ui.screen)) {
+    menuHandle(btn, ev);
+  } else if (isCustomListScreen(g_ui.screen)) {
+    screensHandle(btn, ev);
+  }
+  g_ui.lastActivityMs = now;
+}
+
+// ---------------------------------------------------------------- touch input
+static bool s_tDown = false;
+static bool s_tDock = false;
+static bool s_tLongSent = false;
+static uint8_t s_tBtn = 0xff;
+static uint16_t s_tX = 0, s_tY = 0;
+static uint32_t s_tStart = 0, s_tRepeat = 0;
+
+static void touchTapRow(int y) {
+  if (g_ui.screen == SCR_PICKER) {
+    if (y >= LIST_Y && y < LIST_Y + VIS_ROWS * ROW_H) {
+      int row = g_ui.mv.scroll + (y - LIST_Y) / ROW_H;
+      pickerSelectIndex(row, true);
+    }
+    return;
+  }
+  if (isMenuScreen(g_ui.screen)) {
+    if (y >= LIST_Y && y < LIST_Y + VIS_ROWS * ROW_H) {
+      int row = g_ui.mv.scroll + (y - LIST_Y) / ROW_H;
+      menuSelectIndex(row, true);
+    }
+    return;
+  }
+  // Custom screens: tapping the upper half of the content area acts as UP,
+  // the lower half acts as DOWN (handy for pages.
+  if (y >= 66 && y < DOCK_Y - 26) {
+    uint8_t b = (y < (66 + DOCK_Y - 26) / 2) ? BTN_UP : BTN_DOWN;
+    handleButton(b, EV_CLICK);
+  }
+}
+
+static void handleTouchTap(uint16_t x, uint16_t y) {
+  uint32_t now = millis();
+  // Dialog buttons.
+  if (g_ui.overlay == OV_NONE && g_ui.dialog.active && !g_ui.editNameMode) {
+    if (y >= 326 && y <= 386) {
+      bool two = g_ui.dialog.actionYes != 0;
+      if (two) {
+        g_ui.dialog.choice = (x < UI_W / 2) ? 0 : 1;
+      }
+      if (x >= 16 && x <= UI_W - 16) {
+        DialogState &d = g_ui.dialog;
+        uint16_t act = d.actionYes;
+        int16_t arg = d.arg;
+        uint8_t choice = d.choice;
+        d.active = false;
+        g_ui.dirty = true;
+        if (act != 0 && choice == 0) executeAction(act, arg, 0);
+      }
+    }
+    return;
+  }
+  // Name editor char grid + done row.
+  if (g_ui.overlay == OV_NONE && g_ui.editNameMode) {
+    if (y >= 176 && y < 396) {
+      int col = (x - 2) / 35;
+      int row = (y - 176) / 27;
+      int idx = row * 9 + col;
+      if (col >= 0 && col < 9 && idx >= 0 && idx < nameCharCount()) {
+        g_ui.editNameCharIdx = (uint8_t)idx;
+        s_nameCp[g_ui.editNamePos] = (uint8_t)idx;
+        g_ui.dirty = true;
+        if (g_ui.editNamePos < NAME_POS_MAX) {
+          g_ui.editNamePos++;
+          g_ui.editNameCharIdx = s_nameCp[g_ui.editNamePos];
+          g_ui.dirty = true;
+        }
+      }
+    } else if (y >= 78 && y < 126) {
+      // Tap on the name field: move cursor position based on x.
+      int pos = (x - 23) / 23;
+      if (pos < 0) pos = 0;
+      if (pos > NAME_POS_MAX) pos = NAME_POS_MAX;
+      g_ui.editNamePos = (uint8_t)pos;
+      g_ui.editNameCharIdx = s_nameCp[g_ui.editNamePos];
+      g_ui.dirty = true;
+    }
+    return;
+  }
+  // Overlay tap handling (simple actions).
+  if (g_ui.overlay != OV_NONE) {
+    switch (g_ui.overlay) {
+      case OV_MSG_POPUP:
+        ackPopup();
+        break;
+      case OV_BRIGHTNESS:
+        if (g_cfg.brightnessMode == 0 && y >= 190 && y <= 250 && x >= 50 && x <= 270) {
+          int v = (int)(x - 60) * 100 / 200;
+          v = constrain(v, 0, 100);
+          g_cfg.brightnessManual = (uint8_t)v;
+          g_ui.brightSlider = (uint8_t)v;
+          g_ui.brightHideMs = now;
+          g_ui.cfgDirty = true;
+          applyBrightness((uint8_t)v);
+          g_ui.dirty = true;
+        } else {
+          closeOverlay();
+        }
+        break;
+      case OV_PROFILES: {
+        int n = 0;
+        bool hit = false;
+        for (uint8_t i = 0; i < MAX_PROFILES; i++) {
+          if (!g_cfg.profiles[i].used) continue;
+          int ry = 154 + n * 40;
+          if (y >= ry && y < ry + 36) {
+            g_ui.profileCursor = i;
+            profileRestore(i);
+            themeApply();
+            applyBrightness(brightnessPercent());
+            closeOverlay();
+            hit = true;
+            break;
+          }
+          n++;
+        }
+        if (!hit && y < 150) closeOverlay();
+        break;
+      }
+      default:
+        closeOverlay();
+        break;
+    }
+    g_ui.lastActivityMs = now;
+    return;
+  }
+  // Main screen middle tap: next parameter.
+  if (g_ui.screen == SCR_MAIN) {
+    if (y >= 70 && y < 310) {
+      if (g_ui.dialog.active) return;
+      if (okCanFocus() && g_ui.okFocus) {
+        if (x < UI_W / 2) mainCycleOk(-1); else mainCycleOk(+1);
+      } else {
+        if (x < UI_W / 2) mainCycleParam(-1, now); else mainCycleParam(+1, now);
+      }
+      g_ui.lastActivityMs = now;
+    }
+    return;
+  }
+  if (g_ui.screen == SCR_SPLASH) { uiSetScreen(SCR_MAIN); return; }
+  touchTapRow(y);
+  g_ui.lastActivityMs = now;
+}
+
+static void pollTouch(uint32_t now) {
+  if (now - s_lastTouchPoll < 20) return;
+  s_lastTouchPoll = now;
+  uint16_t x = 0, y = 0;
+  bool pressed = touchRead(x, y);
+  if (pressed) {
+    if (!s_tDown) {
+      s_tDown = true;
+      s_tX = x;
+      s_tY = y;
+      s_tStart = now;
+      s_tRepeat = now;
+      s_tLongSent = false;
+      s_tBtn = 0xff;
+      s_tDock = false;
+      // Bottom dock: left = UP, center = RESET, right = DOWN.
+      if (y >= DOCK_Y - 4) {
+        s_tDock = true;
+        s_tBtn = (x < 76) ? BTN_UP : (x > 244 ? BTN_DOWN : BTN_RESET);
+      } else {
+        handleTouchTap(x, y);
+      }
+    } else if (s_tDock) {
+      if (!s_tLongSent && now - s_tStart >= 650) {
+        s_tLongSent = true;
+        s_tRepeat = now;
+        handleButton(s_tBtn, EV_LONG);
+      } else if (s_tLongSent && now - s_tStart >= 900 && now - s_tRepeat >= 140) {
+        s_tRepeat = now;
+        handleButton(s_tBtn, EV_REPEAT);
+      }
+    }
+  } else if (s_tDown) {
+    s_tDown = false;
+    if (s_tDock && !s_tLongSent) handleButton(s_tBtn, EV_CLICK);
+    s_tDock = false;
+    s_tBtn = 0xff;
+  }
+}
+
+// ---------------------------------------------------------------- serial debug
+static void pollSerial() {
+  while (Serial.available() > 0) {
+    int c = Serial.read();
+    if (c < 0) break;
+    switch (c) {
+      case 'u': uiPostButton(BTN_UP, EV_CLICK); break;
+      case 'd': uiPostButton(BTN_DOWN, EV_CLICK); break;
+      case 'r': uiPostButton(BTN_RESET, EV_CLICK); break;
+      case 'U': uiPostButton(BTN_UP, EV_LONG); break;
+      case 'D': uiPostButton(BTN_DOWN, EV_LONG); break;
+      case 'R': uiPostButton(BTN_RESET, EV_LONG); break;
+      case 'i':
+        g_veh.toggleIgnition();
+        g_ui.dirty = true;
+        Serial.printf("[DBG] ignition=%d\n", g_veh.st.ignition ? 1 : 0);
+        break;
+      case 's': {
+        Scenario sc = (Scenario)((g_veh.scenario() + 1) % SC_COUNT);
+        g_veh.setScenario(sc);
+        g_ui.dirty = true;
+        Serial.printf("[DBG] scenario=%u\n", (unsigned)sc);
+        break;
+      }
+      case 'm':
+        pushMessage(IC_WARN, "Проверьте давление в шинах", 1, 5, true);
+        break;
+      case 'c':
+        pushMessage(IC_OIL, "Низкое давление масла! Остановите двигатель", 2, 0, true);
+        break;
+      case 'o':
+        if (g_veh.st.doors.anyDoor()) g_veh.closeAllDoors();
+        else { g_veh.setDoor(0, true); g_veh.setDoor(1, true); }
+        g_ui.dirty = true;
+        break;
+      case 'p':
+        g_veh.setPdc(!g_veh.st.pdcActive);
+        g_ui.dirty = true;
+        break;
+      case 'n':
+        g_veh.setNavi(!g_veh.st.naviActive);
+        g_ui.dirty = true;
+        break;
+      case 'x':
+        settingsSave();
+        g_veh.saveTrips();
+        g_ui.cfgDirty = false;
+        Serial.println("[DBG] saved");
+        break;
+      case '0':
+        uiSetScreen(SCR_MAIN);
+        break;
+      default:
+        break;  // ignore CR/LF and unknown keys
+    }
+  }
+}
+
+// ================================================================ main screen rendering
+static uint8_t paramIcon(uint8_t p) {
+  switch (p) {
+    case P_CUR_CONSUMP:
+    case P_AVG_CONSUMP:
+    case P_FUEL_REMAIN:
+    case P_RANGE: return IC_FUEL;
+    case P_CUR_SPEED:
+    case P_AVG_SPEED:
+    case P_DISTANCE: return IC_SPEED;
+    case P_TRIP_TIME: return IC_CLOCK;
+    case P_BOOST: return IC_BOOST;
+    case P_COOLANT:
+    case P_INTAKE: return IC_TEMP;
+    case P_OIL_TEMP:
+    case P_OIL_LEVEL: return IC_OIL;
+    case P_AMBIENT: return IC_THERMO;
+    case P_BATTERY: return IC_BATT;
+    case P_TORQUE: return IC_TORQUE;
+    case P_STEERING: return IC_GEAR;
+    case P_RPM: return IC_RPM;
+    case P_THROTTLE: return IC_ACCEL;
+    default: return IC_INFO;
+  }
+}
+
+static void fmtValueUnit(uint8_t p, char *val, size_t vn, char *unit, size_t un) {
+  val[0] = 0;
+  unit[0] = 0;
+  if (p == P_NONE) return;
+  paramFormatValue(p, val, vn, unit, un);
+}
+
+static void drawTopParam(int cx, uint8_t p) {
+  if (p == P_NONE) return;
+  char val[32], unit[16];
+  fmtValueUnit(p, val, sizeof(val), unit, sizeof(unit));
+  int vw = textW(val, F24B);
+  int ix = cx - vw / 2;
+  if (g_cfg.topIcons) {
+    drawIcon(paramIcon(p), ix - 14, 17, 18, g_theme.icon);
+  }
+  drawEllipsisC(cx, 2, 150, val, F24B, g_theme.text);
+  if (!g_cfg.topIcons) {
+    drawEllipsisC(cx, 34, 150, unit[0] ? unit : paramName(p, false), F12, g_theme.dim);
+  } else {
+    drawEllipsisC(cx, 34, 150, paramName(p, false), F12, g_theme.dim);
+  }
+}
+
+static void drawCruiseMiddle() {
+  const VehicleState &s = g_veh.st;
+  char b[32];
+  uint16_t col = s.cruiseEngaged ? g_theme.ok : g_theme.dim;
+  drawIcon(IC_SPEED, 160, 92, 30, col);
+  textC(160, 112, "КРУИЗ-КОНТРОЛЬ", F20, g_theme.accentHi);
+  snprintf(b, sizeof(b), "%u", (unsigned)s.cruiseSetSpeed);
+  textC(160, 140, b, F48, g_theme.text);
+  textC(160, 198, "км/ч", F24, g_theme.dim);
+  textC(160, 236, s.cruiseEngaged ? "Активен" : "Ожидание", F24B, col);
+  snprintf(b, sizeof(b), "Текущая: %.0f км/ч", s.speed);
+  textC(160, 272, b, F16, g_theme.dim);
+}
+
+static void drawNaviMiddle() {
+  const VehicleState &s = g_veh.st;
+  char b[64];
+  int dir = s.naviTurn == 1 ? 2 : (s.naviTurn == 2 ? 3 : (s.naviTurn == 3 ? 1 : 0));
+  drawIcon(IC_NAVI, 160, 86, 24, g_theme.ok);
+  drawArrow(160, 148, 50, dir, g_theme.accentHi);
+  if (s.naviDistM >= 1000) snprintf(b, sizeof(b), "%.1f км", s.naviDistM / 1000.0f);
+  else snprintf(b, sizeof(b), "%u м", (unsigned)s.naviDistM);
+  textC(160, 194, b, F32, g_theme.text);
+  drawEllipsisC(160, 236, UI_W - 24, s.naviStreet, F24B, g_theme.text);
+  snprintf(b, sizeof(b), "Осталось %u км, %u мин", (unsigned)((s.naviRemainM + 500) / 1000),
+           (unsigned)s.naviEtaMin);
+  textC(160, 276, b, F16, g_theme.dim);
+}
+
+static void renderMain(uint32_t now) {
+  const VehicleState &s = g_veh.st;
+  drawBackground(g_cfg.bgMain);
+  char b[64], val[32], unit[16];
+
+  // ---------------------------------------------------------- top area (0..58)
+  bool radioMode = g_cfg.topRadio && s.radioOn;
+  if (radioMode) {
+    text(10, 4, "МАГНИТОЛА", F12, g_theme.dim);
+    text(10, 20, s.radioLeft, F24B, g_theme.accentHi);
+    drawEllipsisR(UI_W - 10, 26, 210, s.radioRight, F20, g_theme.text);
+    drawIcon(IC_INFO, 24, 46, 12, g_theme.dim);
+  } else {
+    drawTopParam(80, g_cfg.topParam1);
+    drawTopParam(240, g_cfg.topParam2);
+    if (g_cfg.topHeater) {
+      int n = 0;
+      for (uint8_t i = 0; i < 4; i++) {
+        if ((g_cfg.topHeater >> i) & 1) {
+          drawIcon(IC_TEMP, 130 + n * 14, 14, 12, g_theme.icon);
+          n++;
+        }
+      }
+    }
+  }
+  // accent line
+  vgradient(0, 59, UI_W, 3, g_theme.accentDark, g_theme.accent);
+  hline(0, 62, UI_W, g_theme.accentHi);
+  hline(0, 63, UI_W, C(18, 18, 18));
+
+  // ---------------------------------------------------------- middle area (66..308)
+  bool naviVisible = s.naviActive && g_cfg.naviEnabled;
+  if (s.cruiseActive) {
+    drawCruiseMiddle();
+  } else if (naviVisible && g_cfg.naviAuto) {
+    drawNaviMiddle();
+  } else {
+    uint8_t list[32];
+    uint8_t n = buildParamList(g_cfg.midMask, list, 32, true);
+    g_ui.mainParamIdx = modIdx(g_ui.mainParamIdx, n);
+    uint8_t p = list[g_ui.mainParamIdx];
+    fmtValueUnit(p, val, sizeof(val), unit, sizeof(unit));
+    textC(160, 72, paramName(p, false), F20, g_theme.accentHi);
+
+    bool big = g_cfg.midBigSpeed && p == P_CUR_SPEED;
+    const BitmapFont *vf = &F24B;
+    if (big || textW(val, F48) <= UI_W - 24) vf = &F48;
+    else if (textW(val, F32) <= UI_W - 24) vf = &F32;
+    int vh = vf->lineHeight;
+    int vy = 158 - vh / 2;
+    // small appear effect
+    if (g_cfg.midEffects && g_ui.mainEffect && now - g_ui.animMs < 180) {
+      uint8_t t = (uint8_t)((now - g_ui.animMs) * 255 / 180);
+      textC(160, vy + 6, val, *vf, blend565(g_theme.bg, g_theme.text, t));
+    } else {
+      textC(160, vy, val, *vf, g_theme.text);
+    }
+    int below = vy + vh + 2;
+    if (g_cfg.midReflect) {
+      textC(160, below, val, *vf, blend565(g_theme.bg, g_theme.text, 55));
+      below += vh;
+    }
+    if (unit[0]) textC(160, below, unit, F24, g_theme.text);
+
+    // page indicator and arrows
+    if (n > 1) {
+      snprintf(b, sizeof(b), "%u / %u", (unsigned)(g_ui.mainParamIdx + 1), (unsigned)n);
+      textC(160, 286, b, F16, g_theme.dim);
+      drawArrow(14, 165, 16, 2, g_theme.dim);
+      drawArrow(UI_W - 14, 165, 16, 3, g_theme.dim);
+    }
+  }
+  if (naviVisible && !g_cfg.naviAuto && !s.cruiseActive) {
+    textR(UI_W - 8, 68, "NAVI", F16, g_theme.ok);
+  }
+
+  // ---------------------------------------------------------- OK area (310..360)
+  hline(0, 310, UI_W, blend565(g_theme.bg, g_theme.line, 55));
+  bool blinkOn = !g_cfg.blinkIcons || ((now / 450) % 2 == 0);
+  if (g_ui.msgCount > 0) {
+    int show = g_ui.msgCount > 4 ? 4 : g_ui.msgCount;
+    int spacing = 46;
+    int x0 = 160 - (show - 1) * spacing / 2;
+    for (int i = 0; i < show; i++) {
+      const Message &m = g_ui.messages[i];
+      uint16_t col = m.prio >= 2 ? g_theme.danger : (m.prio == 1 ? g_theme.warn : g_theme.icon);
+      if (!blinkOn) col = blend565(g_theme.bg, col, 35);
+      drawIcon(m.icon, x0 + i * spacing, 334, 28, col);
+    }
+    if (g_ui.msgCount > show) {
+      snprintf(b, sizeof(b), "+%u", (unsigned)(g_ui.msgCount - show));
+      textR(UI_W - 8, 326, b, F16, g_theme.dim);
+    }
+  } else {
+    uint8_t tmp[32];
+    uint8_t okN = buildParamList(g_cfg.okMask, tmp, 32, false);
+    if (g_cfg.okData && okN > 0) {
+      g_ui.okParamIdx = modIdx(g_ui.okParamIdx, okN);
+      uint8_t p = tmp[g_ui.okParamIdx];
+      fmtValueUnit(p, val, sizeof(val), unit, sizeof(unit));
+      bool canChange = g_cfg.okChangeable && okN > 1;
+      if (canChange && g_ui.okFocus) {
+        drawArrow(22, 328, 10, 0, g_theme.yellow);
+        drawArrow(22, 344, 10, 1, g_theme.yellow);
+      }
+      int tw = textW(val, F24B);
+      int vx = 160;
+      if (g_cfg.okIcons) {
+        drawIcon(paramIcon(p), 44, 334, 22, g_theme.icon);
+      }
+      textC(vx, 314, val, F24B, g_theme.text);
+      if (unit[0]) {
+        textC(vx, 342, unit, F16, g_theme.dim);
+      } else if (g_cfg.okIcons) {
+        (void)tw;
+      }
+    } else {
+      textC(160, 320, "ОК", F32, g_theme.ok);
+    }
+  }
+
+  // ---------------------------------------------------------- bottom area (362..428)
+  hline(0, 360, UI_W, blend565(g_theme.bg, g_theme.line, 55));
+  // corner parameters
+  static const uint8_t corners[4] = {0, 1, 2, 3};
+  for (uint8_t k = 0; k < 4; k++) {
+    uint8_t p = P_NONE;
+    bool right = false;
+    int y = 362;
+    switch (corners[k]) {
+      case 0: p = g_cfg.bottomTL; y = 362; right = false; break;
+      case 1: p = g_cfg.bottomBL; y = 392; right = false; break;
+      case 2: p = g_cfg.bottomTR; y = 362; right = true; break;
+      default: p = g_cfg.bottomBR; y = 392; right = true; break;
+    }
+    if (p == P_NONE) continue;
+    fmtValueUnit(p, val, sizeof(val), unit, sizeof(unit));
+    int maxW = 102;
+    if (right) {
+      drawEllipsisR(UI_W - 8, y, maxW, val, F24B, g_theme.text);
+      if (g_cfg.bottomIcons) drawIcon(paramIcon(p), UI_W - 8 - textWClamp(val, F24B, maxW) - 12, y + 12, 14, g_theme.icon);
+      else drawEllipsisR(UI_W - 8, y + 26, maxW, unit[0] ? unit : paramName(p, false), F12, g_theme.dim);
+    } else {
+      drawEllipsis(8, y, maxW, val, F24B, g_theme.text);
+      if (g_cfg.bottomIcons) drawIcon(paramIcon(p), 8, y + 38, 12, g_theme.icon);
+      else drawEllipsis(8, y + 26, maxW, unit[0] ? unit : paramName(p, false), F12, g_theme.dim);
+    }
+  }
+
+  // center gear selector
+  {
+    const int gx = 118, gy = 366, gw = 84, gh = 58;
+    bool eco = g_cfg.ecoEnabled && s.speed > 20.0f && s.consL100 > 0.0f &&
+               s.consL100 <= g_cfg.ecoLimitX10 / 10.0f;
+    if (eco) {
+      gfx->drawRoundRect(gx - 3, gy - 3, gw + 6, gh + 6, 10, g_theme.green);
+      gfx->drawRoundRect(gx - 2, gy - 2, gw + 4, gh + 4, 10, g_theme.green);
+    }
+    roundFrame(gx, gy, gw, gh, 8, g_theme.accentDark, g_theme.panel);
+    char gear[8] = "N";
+    char sub[8] = "";
+    uint16_t gcol = g_theme.text;
+    if (s.gearboxAuto) {
+      static const char kLever[5] = {'P', 'R', 'N', 'D', 'S'};
+      uint8_t lv = s.autoLever < 5 ? s.autoLever : 2;
+      if (g_cfg.autoGearMode == 1) {
+        if (lv >= 3 && s.actualGear > 0) snprintf(gear, sizeof(gear), "%u", (unsigned)s.actualGear);
+        else snprintf(gear, sizeof(gear), "%c", kLever[lv]);
+      } else {
+        snprintf(gear, sizeof(gear), "%c", kLever[lv]);
+        if (g_cfg.autoGearMode == 2 && s.actualGear > 0) snprintf(sub, sizeof(sub), "%u", (unsigned)s.actualGear);
+      }
+    } else {
+      if (s.actualGear >= 1 && s.actualGear <= 6) snprintf(gear, sizeof(gear), "%u", (unsigned)s.actualGear);
+      else snprintf(gear, sizeof(gear), "N");
+    }
+    if (s.lowRangeFault) gcol = ((now / 300) % 2) ? g_theme.danger : g_theme.text;
+    textC(160, 375, gear, F32, gcol);
+    if (sub[0]) textR(gx + gw - 6, gy + gh - 20, sub, F16, g_theme.dim);
+    if (s.lowRange || s.lowRangeFault) {
+      uint16_t lc = s.lowRangeFault ? (((now / 300) % 2) ? g_theme.danger : g_theme.dim) : g_theme.yellow;
+      text(gx + 5, gy + 3, "LOW", F12, lc);
+    }
+    // gear shift assist arrows
+    if (g_cfg.gearAssistEnabled && !s.gearboxAuto && s.rpm >= 800.0f) {
+      bool on = ((now / 300) % 2) == 0;
+      if (s.rpm >= g_cfg.gearCritRpm) {
+        if (on) drawArrow(gx - 12, gy + gh / 2, 16, 0, g_theme.danger);
+      } else if (s.rpm >= g_cfg.gearUpRpm && s.actualGear > 0 && s.actualGear < 6) {
+        if (on) drawArrow(gx - 12, gy + gh / 2, 16, 0, g_theme.accentHi);
+      } else if (s.rpm <= g_cfg.gearDownRpm && s.actualGear > 1) {
+        if (on) drawArrow(gx - 12, gy + gh / 2, 16, 1, g_theme.yellow);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------- bottom dock
+  drawDock("МЕНЮ", true, true);
+}
+
+// ================================================================ overlays rendering
+static void drawKVRow(int y, const char *label, const char *value, const BitmapFont &vf) {
+  text(14, y + (vf.lineHeight > 22 ? 2 : 0), label, F20, g_theme.dim);
+  drawEllipsisR(UI_W - 14, y, UI_W / 2, value, vf, g_theme.text);
+}
+
+static void renderBrightOverlay() {
+  roundFrame(40, 146, 240, 156, 10, g_theme.accent, C(10, 10, 12));
+  textC(160, 156, "ЯРКОСТЬ", F20, g_theme.accentHi);
+  gfx->drawRect(60, 190, 200, 24, C(140, 140, 146));
+  int w = g_ui.brightSlider * 196 / 100;
+  if (w > 0) vgradient(62, 192, w, 20, g_theme.accentHi, g_theme.accentDark);
+  char b[24];
+  snprintf(b, sizeof(b), "%u%%", (unsigned)g_ui.brightSlider);
+  textC(160, 220, b, F24B, g_theme.text);
+  textC(160, 252, g_cfg.brightnessMode == 0 ? "Ручной режим" : "Автоматический режим", F16,
+        g_theme.dim);
+  textC(160, 274, g_cfg.brightnessMode == 0 ? "ВВЕРХ/ВНИЗ - изменить" : "Только просмотр", F12,
+        g_cfg.brightnessMode == 0 ? g_theme.yellow : g_theme.dim);
+}
+
+static void renderProfilesOverlay() {
+  roundFrame(28, 112, 264, 266, 10, g_theme.accent, C(10, 10, 12));
+  textC(160, 122, "ПРОФИЛИ", F20, g_theme.accentHi);
+  int n = 0;
+  for (uint8_t i = 0; i < MAX_PROFILES; i++) {
+    if (!g_cfg.profiles[i].used) continue;
+    int y = 154 + n * 40;
+    bool sel = i == g_ui.profileCursor;
+    if (sel) vgradient(36, y, 248, 36, g_theme.accentHi, g_theme.accentDark);
+    else if (n & 1) hline(36, y + 35, 248, C(40, 40, 44));
+    if (sel) drawArrow(48, y + 18, 12, 3, g_theme.white);
+    drawEllipsis(64, y + 5, 200, g_cfg.profiles[i].name, F24B, sel ? g_theme.white : g_theme.text);
+    n++;
+  }
+  if (n == 0) {
+    textC(160, 210, "Нет сохраненных", F20, g_theme.dim);
+    textC(160, 238, "профилей", F20, g_theme.dim);
+  }
+  textC(160, 350, "СБРОС - загрузить", F12, g_theme.yellow);
+  textC(160, 364, "удержание СБРОС - выход", F12, g_theme.dim);
+}
+
+static void renderMsgPopup(uint32_t now) {
+  drawBackground(g_cfg.bgMain);
+  drawHeader("Сообщение", false);
+  if (g_ui.msgPopupIdx >= g_ui.msgCount) return;
+  const Message &m = g_ui.messages[g_ui.msgPopupIdx];
+  uint16_t col = m.prio >= 2 ? g_theme.danger : (m.prio == 1 ? g_theme.warn : g_theme.text);
+  drawIcon(m.icon, 160, 152, 84, col);
+  drawWrapped(22, 226, UI_W - 44, m.text, F24B, col, 7, 5);
+  if (m.prio < 2 && m.expireMs != 0) {
+    uint32_t left = m.expireMs > now ? (m.expireMs - now + 999) / 1000 : 0;
+    char b[48];
+    snprintf(b, sizeof(b), "Закроется через %u с", (unsigned)left);
+    textC(160, 372, b, F16, g_theme.dim);
+  } else if (m.prio >= 2) {
+    textC(160, 368, "Критическое сообщение", F16, g_theme.danger);
+  }
+  drawHint("СБРОС - подтвердить");
+  drawDock("ПОНЯТНО", true, true);
+}
+
+static void renderScreensaver(uint32_t now) {
+  drawBackground(g_cfg.bgMain);
+  uint32_t sec = g_veh.st.clockSec;
+  char b[24];
+  snprintf(b, sizeof(b), "%02u:%02u:%02u", (unsigned)((sec / 3600) % 24), (unsigned)((sec / 60) % 60),
+           (unsigned)(sec % 60));
+  textC(160, 150, "ColorMFA", F32, blend565(g_theme.bg, g_theme.accent, 130));
+  textC(160, 210, b, F48, blend565(g_theme.bg, g_theme.text, 170));
+  // slowly moving balance dot
+  int phase = (int)((now / 30) % 360);
+  float rx = 70.0f * cosf(phase * PI / 180.0f);
+  gfx->fillCircle(160 + (int)rx, 300, 3, blend565(g_theme.bg, g_theme.accent, 150));
+  textC(160, 372, "Нажмите любую кнопку", F16, g_theme.dim);
+}
+
+static void renderPoweroff() {
+  drawBackground(g_cfg.bgMenu);
+  if (g_cfg.poweroffMode == PO_IMAGE) {
+    drawHeader("Cayenne 955", false);
+    drawCarSide(160, 220, 280, 220, g_theme.text, true);
+    textC(160, 310, "Porsche Cayenne 955", F24B, g_theme.accentHi);
+    textC(160, 344, "ColorMFA " FW_VERSION, F16, g_theme.dim);
+    drawHint("СБРОС - назад");
+    drawDock("СБРОС", true, true);
+    return;
+  }
+  uint8_t which = g_cfg.poweroffMode == PO_TRIP2 ? 1 : 0;
+  TripData &t = which == 0 ? g_veh.trip1 : g_veh.trip2;
+  drawHeader(which == 0 ? "Данные БК 1" : "Данные БК 2", false);
+  char b[48];
+  int y = 84;
+  snprintf(b, sizeof(b), "%.0f км/ч", t.avgSpeed());
+  drawKVRow(y, "Средняя скорость", b, F24B); y += 42;
+  snprintf(b, sizeof(b), "%.1f л/100км", t.avgCons());
+  drawKVRow(y, "Средний расход", b, F24B); y += 42;
+  snprintf(b, sizeof(b), "%.1f км", (float)t.distanceKm);
+  drawKVRow(y, "Пробег", b, F24B); y += 42;
+  fmtTime(t.timeTotalS, b, sizeof(b));
+  drawKVRow(y, "Время", b, F24B); y += 42;
+  fmtTime(t.timeMovingS, b, sizeof(b));
+  drawKVRow(y, "В движении", b, F24B); y += 42;
+  snprintf(b, sizeof(b), "%.1f л", (float)t.fuelL);
+  drawKVRow(y, "Израсходовано", b, F24B); y += 42;
+  snprintf(b, sizeof(b), "%.0f км/ч", t.maxSpeed);
+  drawKVRow(y, "Макс. скорость", b, F24B); y += 42;
+  snprintf(b, sizeof(b), "%.0f об/мин", t.maxRpm);
+  drawKVRow(y, "Макс. обороты", b, F24B); y += 42;
+  drawHint("СБРОС - назад");
+  drawDock("СБРОС", true, true);
+}
+
+static void renderWaiting(uint32_t now) {
+  drawBackground(g_cfg.bgMenu);
+  drawHeader("Ожидание", false);
+  uint8_t ids[4];
+  int n = 0;
+  for (uint8_t i = 0; i < 4; i++)
+    if ((g_cfg.waitingMask >> i) & 1) ids[n++] = i;
+  int which = n > 0 ? ids[(now / 4000) % n] : 0;
+  static const uint8_t icons[4] = {IC_TEMP, IC_OIL, IC_BOOST, IC_BATT};
+  static const char *labels[4] = {"Темп. ОЖ", "Темп. масла", "Давление наддува", "Напряжение"};
+  const VehicleState &s = g_veh.st;
+  char b[32];
+  switch (which) {
+    case 0: snprintf(b, sizeof(b), "%.0f °C", s.coolant); break;
+    case 1: snprintf(b, sizeof(b), "%.1f °C", s.oilTemp); break;
+    case 2: snprintf(b, sizeof(b), "%.2f bar", s.boost); break;
+    default: snprintf(b, sizeof(b), "%.1f В", s.battery + g_cfg.batteryCorrX10 / 10.0f); break;
+  }
+  // animated circular loader
+  for (int i = 0; i < 10; i++) {
+    int a = (now / 12 + i * 36) % 360;
+    float rad = a * PI / 180.0f;
+    int x = 160 + (int)(cosf(rad) * 62);
+    int y = 186 + (int)(sinf(rad) * 62);
+    uint16_t c = blend565(g_theme.bg, g_theme.accent, (uint8_t)(30 + i * 22));
+    gfx->fillCircle(x, y, 3, c);
+  }
+  drawIcon(icons[which], 160, 186, 72, g_theme.accentHi);
+  textC(160, 268, labels[which], F24B, g_theme.text);
+  textC(160, 302, b, F24, g_theme.dim);
+  textC(160, 360, "Зажигание выключено", F16, g_theme.dim);
+  drawHint("СБРОС - назад");
+  drawDock("СБРОС", true, true);
+}
+
+static void renderDoors() {
+  drawBackground(g_cfg.bgMenu);
+  drawHeader("Двери", false);
+  drawCarTop(160, 224, 240, 288, g_veh.st.doors, false, nullptr, nullptr, true);
+  textC(160, 378, g_veh.st.doors.any() ? "Открытые двери выделены красным" : "Все двери закрыты",
+        F16, g_theme.dim);
+  drawHint("СБРОС - назад");
+  drawDock("СБРОС", true, true);
+}
+
+static void renderPdc() {
+  drawBackground(g_cfg.bgMenu);
+  drawHeader("Парктроник", false);
+  drawCarTop(160, 232, 250, 230, g_veh.st.doors, true, g_veh.st.pdcFront, g_veh.st.pdcRear, false);
+  char b[40];
+  snprintf(b, sizeof(b), "Перед: %u см   Зад: %u см", (unsigned)g_veh.st.pdcFront[0],
+           (unsigned)g_veh.st.pdcRear[0]);
+  textC(160, 386, b, F16, g_theme.dim);
+  drawHint("СБРОС - назад");
+  drawDock("СБРОС", true, true);
+}
+
+static void renderSuspension() {
+  const VehicleState &s = g_veh.st;
+  drawBackground(g_cfg.bgMenu);
+  drawHeader("Пневмоподвеска", false);
+  drawCarSide(160, 196, 260, 180, g_theme.text, s.suspensionCompressor);
+  static const char *lvl[5] = {"Низкий -2", "Низкий -1", "Нормальный", "Высокий +1", "Высокий +2"};
+  textC(160, 262, "Уровень", F16, g_theme.dim);
+  textC(160, 282, s.suspensionLevel < 5 ? lvl[s.suspensionLevel] : "?", F32, g_theme.accentHi);
+  textC(160, 326, s.suspensionAxle == 0 ? "Изменение: передняя ось" : "Изменение: задняя ось", F20,
+        s.suspensionChanging ? g_theme.yellow : g_theme.dim);
+  uint16_t cc = s.suspensionCompressor ? g_theme.green : g_theme.dim;
+  drawIcon(IC_SUSP, 76, 358, 24, cc);
+  text(96, 348, s.suspensionCompressor ? "Компрессор работает" : "Компрессор выключен", F16, cc);
+  drawHint("СБРОС - назад");
+  drawDock("СБРОС", true, true);
+}
+
+static void renderNaviOverlay() {
+  const VehicleState &s = g_veh.st;
+  drawBackground(g_cfg.bgMenu);
+  drawHeader("Навигация", false);
+  int dir = s.naviTurn == 1 ? 2 : (s.naviTurn == 2 ? 3 : (s.naviTurn == 3 ? 1 : 0));
+  drawArrow(160, 148, 60, dir, g_theme.accentHi);
+  char b[64];
+  if (s.naviDistM >= 1000) snprintf(b, sizeof(b), "%.1f км", s.naviDistM / 1000.0f);
+  else snprintf(b, sizeof(b), "%u м", (unsigned)s.naviDistM);
+  textC(160, 196, b, F48, g_theme.text);
+  drawWrapped(24, 256, UI_W - 48, s.naviStreet, F24B, g_theme.text, 4, 2);
+  snprintf(b, sizeof(b), "Осталось: %u км", (unsigned)((s.naviRemainM + 500) / 1000));
+  textC(160, 326, b, F20, g_theme.dim);
+  snprintf(b, sizeof(b), "В пути: %u мин", (unsigned)s.naviEtaMin);
+  textC(160, 354, b, F20, g_theme.dim);
+  drawHint("СБРОС - назад");
+  drawDock("СБРОС", true, true);
+}
+
+static void renderLaunch(uint32_t now) {
+  const VehicleState &s = g_veh.st;
+  drawBackground(g_cfg.bgMain);
+  bool moving = s.speed > 2.0f;
+  drawHeader("Launch Control", false);
+  if (moving) {
+    uint16_t tc = s.rpm > 4300.0f ? g_theme.green : g_theme.warn;
+    gfx->fillRect(0, TITLE_H + 5, UI_W, 44, blend565(g_theme.bg, tc, 70));
+    gfx->drawRect(0, TITLE_H + 5, UI_W, 44, tc);
+    textC(160, TITLE_H + 14, "ПЕРЕКЛЮЧАЙТЕ ПЕРЕДАЧУ!", F20, tc);
+  } else {
+    textC(160, 86, "Газ в пол, держите тормоз", F16, g_theme.dim);
+  }
+  char b[48];
+  snprintf(b, sizeof(b), "%.0f", s.rpm);
+  textC(160, 132, b, F48, g_theme.text);
+  textC(160, 186, "об/мин", F20, g_theme.dim);
+
+  bool atMax = s.boost >= g_ui.launchMaxBoost - 0.005f;
+  if (atMax) {
+    gfx->fillRect(0, 324, UI_W, 102, g_theme.danger);
+  }
+  uint16_t bc = atMax ? g_theme.white : g_theme.text;
+  snprintf(b, sizeof(b), "%.2f bar", s.boost);
+  textC(160, 224, b, F32, bc);
+  snprintf(b, sizeof(b), "Макс. наддув: %.2f bar", g_ui.launchMaxBoost);
+  textC(160, 268, b, F16, atMax ? g_theme.white : g_theme.dim);
+  if (atMax) textC(160, 344, "МАКСИМАЛЬНЫЙ НАДДУВ", F24B, g_theme.white);
+  snprintf(b, sizeof(b), "%.0f км/ч", s.speed);
+  textC(160, atMax ? 380 : 344, b, F24, atMax ? g_theme.white : g_theme.dim);
+  (void)now;
+  drawHint("СБРОС - назад");
+  drawDock("СБРОС", true, true);
+}
+
+static void renderOverlay(OverlayId ov, uint32_t now) {
+  switch (ov) {
+    case OV_BRIGHTNESS:
+      renderMain(now);
+      renderBrightOverlay();
+      break;
+    case OV_PROFILES:
+      renderMain(now);
+      renderProfilesOverlay();
+      break;
+    case OV_MSG_POPUP: renderMsgPopup(now); break;
+    case OV_SCREENOFF: gfx->fillScreen(0x0000); break;
+    case OV_SCREENSAVER: renderScreensaver(now); break;
+    case OV_POWEROFF: renderPoweroff(); break;
+    case OV_WAITING: renderWaiting(now); break;
+    case OV_DOORS: renderDoors(); break;
+    case OV_PDC: renderPdc(); break;
+    case OV_SUSPENSION: renderSuspension(); break;
+    case OV_NAVI: renderNaviOverlay(); break;
+    case OV_LAUNCH: renderLaunch(now); break;
+    default: break;
+  }
+}
+
+// ================================================================ dialog / splash
+static void renderDialog() {
+  const DialogState &d = g_ui.dialog;
+  drawBackground(g_cfg.bgMenu);
+  drawHeader(d.title, false);
+  drawWrapped(20, 104, UI_W - 40, d.text, F24, g_theme.text, 6, 6);
+  bool two = d.actionYes != 0;
+  if (two) {
+    for (int k = 0; k < 2; k++) {
+      int x = k == 0 ? 22 : 168;
+      int w = 130, y = 326, h = 56;
+      bool sel = (d.choice == k);
+      roundFrame(x, y, w, h, 10, sel ? g_theme.yellow : g_theme.accentDark,
+                 sel ? g_theme.accentDark : g_theme.panel);
+      textC(x + w / 2, y + 14, k == 0 ? "Да" : "Нет", F24B, sel ? g_theme.white : g_theme.dim);
+    }
+  } else {
+    roundFrame(70, 326, 180, 56, 10, g_theme.accent, g_theme.accentDark);
+    textC(160, 340, "OK", F24B, g_theme.white);
+  }
+  drawHint(two ? "ВВЕРХ/ВНИЗ - выбор, СБРОС - подтвердить" : "СБРОС - закрыть");
+  drawDock(two ? (d.choice == 0 ? "ДА" : "НЕТ") : "ОК", true, true);
+}
+
+static void drawNameChar(int x, int y, uint8_t idx) {
+  const char *p = nameCharPtr(idx);
+  int len = nameCpBytes(idx);
+  char b[6];
+  if (len > 5) len = 5;
+  for (int i = 0; i < len; i++) b[i] = p[i];
+  b[len] = 0;
+  textC(x, y, b, F16, g_theme.text);
+}
+
+static void renderNameEditor() {
+  if (!g_ui.editNameMode) return;
+  if (!nameActive) initNameEditor();
+  drawBackground(g_cfg.bgMenu);
+  drawHeader("Имя профиля", false);
+  // Name field
+  roundFrame(16, 78, UI_W - 32, 46, 8, g_theme.accentDark, C(14, 14, 16));
+  for (int i = 0; i <= NAME_POS_MAX; i++) {
+    int cx = 34 + i * 23;
+    if (i == g_ui.editNamePos)
+      gfx->fillRoundRect(cx - 11, 86, 22, 30, 4, g_theme.accent);
+    drawNameChar(cx, 91, s_nameCp[i]);
+  }
+  char b[40];
+  snprintf(b, sizeof(b), "Позиция %u из %u", (unsigned)(g_ui.editNamePos + 1), (unsigned)(NAME_POS_MAX + 1));
+  textC(160, 132, b, F16, g_theme.dim);
+  textC(160, 152, "СБРОС - следующий символ, удержание - готово", F12, g_theme.yellow);
+
+  // Charset grid: 9 columns
+  int cnt = nameCharCount();
+  for (int i = 0; i < cnt; i++) {
+    int col = i % 9, row = i / 9;
+    int x = 2 + col * 35, y = 176 + row * 27;
+    bool sel = (i == (int)s_nameCp[g_ui.editNamePos]);
+    if (sel) gfx->fillRoundRect(x + 1, y + 1, 32, 24, 4, g_theme.accentDark);
+    drawNameChar(x + 17, y + 3, (uint8_t)i);
+  }
+  drawDock("ДАЛЕЕ", true, true);
+}
+
+static void renderSplash(uint32_t now) {
+  drawBackground(g_cfg.bgMain);
+  // top accent bar
+  vgradient(0, 0, UI_W, 4, g_theme.accentDark, g_theme.accent);
+  if (g_cfg.splashStyle == SPLASH_CAR) {
+    drawCarSide(160, 190, 290, 220, g_theme.text, true);
+    textC(160, 276, "Cayenne 955", F32, g_theme.accentHi);
+  } else if (g_cfg.splashStyle == SPLASH_LOGO) {
+    // stylized shield
+    gfx->drawRoundRect(90, 110, 140, 170, 20, g_theme.accent);
+    gfx->drawRoundRect(96, 116, 128, 158, 16, g_theme.accentHi);
+    textC(160, 150, "CM", F48, g_theme.accentHi);
+    textC(160, 232, "ColorMFA", F20, g_theme.text);
+    textC(160, 300, "Cayenne 955", F24B, g_theme.text);
+  } else {
+    drawEllipsisC(160, 150, UI_W - 16, "ColorMFA", F48, g_theme.accentHi);
+    textC(160, 222, "Cayenne 955", F24B, g_theme.text);
+    gfx->fillRect(70, 262, 180, 2, g_theme.accentDark);
+  }
+  textC(160, 340, "v" FW_VERSION, F20, g_theme.dim);
+  // progress bar
+  uint32_t t = now - s_splashMs;
+  int w = t >= 1800 ? 180 : (int)(t * 180 / 1800);
+  gfx->drawRect(70, 380, 180, 10, g_theme.line);
+  gfx->fillRect(71, 381, w, 8, g_theme.accent);
+  textC(160, 404, "тестовая прошивка · имитация CAN", F12, g_theme.dim);
+}
+
+static void renderAll(uint32_t now) {
+  if (g_ui.screen == SCR_SPLASH) { renderSplash(now); return; }
+  if (g_ui.overlay != OV_NONE) { renderOverlay(g_ui.overlay, now); return; }
+  if (g_ui.dialog.active) { renderDialog(); return; }
+  if (g_ui.editNameMode) { renderNameEditor(); return; }
+  if (g_ui.screen == SCR_MAIN) { renderMain(now); return; }
+  if (g_ui.screen == SCR_PICKER) { pickerRender(); return; }
+  if (isMenuScreen(g_ui.screen)) { menuRender(); return; }
+  if (isCustomListScreen(g_ui.screen)) { screensRender(); return; }
+  renderMain(now);
+}
+
+// ================================================================ auto logic
+static bool s_prevIgn = true;
+static uint8_t s_prevDoorMask = 0;
+static uint32_t s_doorsClosedMs = 0;
+static bool s_launchArmed = true;
+static bool s_autoInit = false;
+
+static void autoUpdate(uint32_t now) {
+  const VehicleState &s = g_veh.st;
+  if (!s_autoInit) {
+    s_autoInit = true;
+    s_prevIgn = s.ignition;
+    s_prevDoorMask = s.doors.mask();
+    s_launchArmed = true;
+  }
+
+  // ---- ignition edges
+  if (s.ignition != s_prevIgn) {
+    bool was = s_prevIgn;
+    s_prevIgn = s.ignition;
+    if (was && !s.ignition) {
+      g_ui.okFocus = false;
+      g_veh.saveTrips();
+      if (g_ui.screen == SCR_MAIN && g_ui.overlay == OV_NONE && !g_ui.dialog.active && !g_ui.editNameMode) {
+        g_ui.lastActivityMs = now;
+        if (g_cfg.poweroffMode != PO_OFF) openOverlay(OV_POWEROFF);
+      }
+    } else if (!was && s.ignition) {
+      if (g_ui.overlay == OV_POWEROFF || g_ui.overlay == OV_WAITING || g_ui.overlay == OV_SCREENSAVER)
+        closeOverlay();
+      if (g_cfg.splashEnabled && g_ui.screen == SCR_MAIN && g_ui.overlay == OV_NONE &&
+          !g_ui.dialog.active && !g_ui.editNameMode) {
+        g_ui.screen = SCR_SPLASH;
+        g_ui.editRow = 0xff;
+        s_splashMs = now;
+        g_ui.dirty = true;
+      }
+    }
+  }
+
+  // ---- splash timer
+  if (g_ui.screen == SCR_SPLASH && now - s_splashMs >= 1800) uiSetScreen(SCR_MAIN);
+
+  // ---- message popup: auto timeout and queue
+  if (g_ui.overlay == OV_MSG_POPUP) {
+    if (g_ui.msgPopupIdx >= g_ui.msgCount) {
+      closeOverlay();
+    } else {
+      const Message &m = g_ui.messages[g_ui.msgPopupIdx];
+      if (m.prio < 2 && m.expireMs != 0 && now >= m.expireMs) ackPopup();
+    }
+  }
+  if (g_ui.screen == SCR_MAIN && g_ui.overlay == OV_NONE && !g_ui.dialog.active) showNextPopup(now);
+
+  // ---- brightness overlay auto-hide
+  if (g_ui.overlay == OV_BRIGHTNESS && now - g_ui.brightHideMs >= 3000) closeOverlay();
+
+  // ---- OK area focus auto-return
+  if (g_ui.okFocus && g_ui.screen == SCR_MAIN && now - g_ui.okFocusMs > 5000) {
+    g_ui.okFocus = false;
+    g_ui.dirty = true;
+  }
+
+  bool onMain = (g_ui.screen == SCR_MAIN);
+  bool idleMain = onMain && g_ui.overlay == OV_NONE && !g_ui.dialog.active && !g_ui.editNameMode;
+
+  // ---- doors
+  uint8_t dm = s.doors.mask();
+  if (dm != s_prevDoorMask) {
+    s_prevDoorMask = dm;
+    s_doorsClosedMs = (dm == 0) ? now : 0;
+    if (dm != 0) {
+      if (g_ui.overlay == OV_DOORS) g_ui.doorsOpenSinceMs = now;
+      else if (idleMain) openOverlay(OV_DOORS);
+    }
+  }
+  if (g_ui.overlay == OV_DOORS) {
+    if (dm == 0) {
+      if (s_doorsClosedMs == 0) s_doorsClosedMs = now;
+    } else {
+      s_doorsClosedMs = 0;
+    }
+    bool hide = false;
+    if (!s.ignition) {
+      if (now - g_ui.doorsOpenSinceMs >= 5000) hide = true;
+    } else if (dm == 0) {
+      if (s_doorsClosedMs && now - s_doorsClosedMs >= 3000) hide = true;
+    } else if (now - g_ui.doorsOpenSinceMs >= 30000) {
+      hide = true;
+    }
+    if (hide) closeOverlay();
+  }
+
+  // ---- parking sensors
+  if (g_ui.overlay == OV_PDC) {
+    if (!s.pdcActive || !g_cfg.pdcEnabled) closeOverlay();
+  } else if (s.pdcActive && g_cfg.pdcEnabled && idleMain) {
+    openOverlay(OV_PDC);
+  }
+
+  // ---- air suspension
+  if (g_ui.overlay == OV_SUSPENSION) {
+    if (!g_cfg.suspensionEnabled || s.speed >= 5.0f) {
+      closeOverlay();
+    } else if (!s.suspensionChanging) {
+      if (g_ui.suspCloseMs == 0) g_ui.suspCloseMs = now;
+      else if (now - g_ui.suspCloseMs >= 1500) closeOverlay();
+    } else {
+      g_ui.suspCloseMs = 0;
+    }
+  } else if (g_cfg.suspensionEnabled && s.suspensionChanging && s.speed < 5.0f && idleMain) {
+    openOverlay(OV_SUSPENSION);
+  }
+
+  // ---- navigation
+  if (g_ui.overlay == OV_NAVI) {
+    if (!g_cfg.naviEnabled || !s.naviActive) closeOverlay();
+  } else if (g_cfg.naviEnabled && g_cfg.naviAuto && s.naviActive && idleMain) {
+    openOverlay(OV_NAVI);
+  }
+
+  // ---- launch control
+  if (g_ui.overlay == OV_LAUNCH) {
+    s_launchArmed = false;
+    if (s.boost > g_ui.launchMaxBoost) g_ui.launchMaxBoost = s.boost;
+    if (!s.ignition) {
+      closeOverlay();
+    } else if (s.speed < 2.0f && s.rpm < 1000.0f) {
+      if (g_ui.launchLowSinceMs == 0) g_ui.launchLowSinceMs = now;
+      else if (now - g_ui.launchLowSinceMs >= 3000) closeOverlay();
+    } else {
+      g_ui.launchLowSinceMs = 0;
+    }
+  } else {
+    if (s.throttle < 90.0f || s.rpm < 2000.0f || s.speed > 2.0f) s_launchArmed = true;
+    if (s_launchArmed && idleMain && s.ignition && s.speed < 0.5f && s.throttle >= 99.0f &&
+        s.rpm >= 2000.0f) {
+      openOverlay(OV_LAUNCH);
+    }
+  }
+
+  // ---- screensaver
+  if (g_ui.overlay != OV_SCREENSAVER && g_cfg.screensaverEnabled && g_cfg.screensaverSec > 0 &&
+      idleMain && now - g_ui.lastActivityMs >= (uint32_t)g_cfg.screensaverSec * 1000UL) {
+    openOverlay(OV_SCREENSAVER);
+  }
+
+  // ---- waiting screen after ignition off
+  if (idleMain && !s.ignition && !s.engineOn && g_cfg.waitingMask != 0 && g_ui.msgCount == 0 &&
+      now - g_ui.lastActivityMs >= 15000) {
+    openOverlay(OV_WAITING);
+  }
+
+  // ---- menu auto-timeout
+  if (g_cfg.menuTimeoutEnabled && g_ui.screen != SCR_MAIN && g_ui.screen != SCR_SPLASH &&
+      g_ui.overlay == OV_NONE && !g_ui.dialog.active && !g_ui.editNameMode) {
+    uint16_t sc = g_ui.screen;
+    bool exempt = (sc == SCR_GROUP || sc == SCR_GROUP_GRAPH || sc == SCR_POWER || sc == SCR_ACCEL ||
+                   sc == SCR_GRAPH_VIEW || sc == SCR_FAULT_DETAIL || sc == SCR_ECU_INFO ||
+                   sc == SCR_DEBUG || sc == SCR_FIRMWARE || sc == SCR_MESSAGES);
+    if (!exempt && now - g_ui.lastActivityMs >= (uint32_t)g_cfg.menuTimeoutSec * 1000UL) {
+      uiSetScreen(SCR_MAIN);
+    }
+  }
+
+  // ---- auto-save settings / periodic trip save
+  if (g_ui.cfgDirty && now - g_ui.lastAutoSaveMs >= 2500) {
+    settingsSave();
+    g_ui.cfgDirty = false;
+    g_ui.lastAutoSaveMs = now;
+  } else if (now - g_ui.lastAutoSaveMs >= 30000) {
+    g_veh.saveTrips();
+    g_ui.lastAutoSaveMs = now;
+  }
+}
+
+// ================================================================ init / loop
 void uiInit() {
+  memset(&g_ui, 0, sizeof(g_ui));
+  g_ui.editRow = 0xff;
   displayInit();
   touchInit();
-  refsInit();
-  applyBrightness();
-  s_screen = SCR_BOOT;
-  s_bootMs = millis();
-  s_dirty = true;
-  Serial.println("[UI] skeleton ready");
+  settingsLoad();
+  themeApply();
+  g_veh.begin();
+  graphInit();
+  canInit();
+
+  g_ui.editRow = 0xff;
+  g_ui.screen = SCR_SPLASH;
+  g_ui.overlay = OV_NONE;
+  g_ui.depth = 0;
+  g_ui.msgPopupIdx = 0;
+  g_ui.editNameProfile = -1;
+  g_ui.selectedFault = -1;
+  g_ui.selectedService = -1;
+  g_ui.selectedProfile = -1;
+  g_ui.hotkeyIdx = -1;
+  g_ui.mainParamIdx = 0;
+  g_ui.okParamIdx = 0;
+  g_ui.ecuSelected = 0;
+  g_ui.groupNum = 0;
+  g_ui.extMask[0] = (uint8_t)((1 << 0) | (1 << 1) | (1 << 3) | (1 << 5));  // boost, boost des, EGT, AFR
+  selectProfileInit();
+
+  uint32_t now = millis();
+  s_splashMs = now;
+  g_ui.lastActivityMs = now;
+  g_ui.lastAutoSaveMs = now;
+  g_ui.lastRenderMs = 0;
+  g_ui.dirty = true;
+  s_prevIgn = g_veh.st.ignition;
+  s_prevDoorMask = g_veh.st.doors.mask();
+  s_autoInit = true;
+
+  applyBrightness(brightnessPercent());
+  if (!g_cfg.splashEnabled) uiSetScreen(SCR_MAIN);
+
+  Serial.println("=== " FW_NAME " v" FW_VERSION " ===");
+  Serial.println("[UI] 320x480 portrait, touch dock: left=UP, center=RESET, right=DOWN");
+  Serial.println("[DBG] serial keys: u/d/r click, U/D/R long, 0 home, i ignition, s scenario, o doors, p pdc, n navi, m warn msg, c critical msg, x save");
 }
 
 void uiLoop() {
-  static bool wasTouched = false;
-  static uint32_t pressMs = 0;
-  static uint16_t sx = 0, sy = 0;
-  static bool longFired = false;
+  uint32_t now = millis();
+  g_veh.update(now);
+  canPoll();
+  pollSerial();
+  pollTouch(now);
 
-  uint16_t tx = 0, ty = 0;
-  bool now = touchRead(tx, ty);
-  uint32_t ms = millis();
+  uint8_t btn, ev;
+  int guard = 0;
+  while (popButton(btn, ev) && guard++ < 16) handleButton(btn, ev);
 
-  if (now) {
-    if (!wasTouched) {
-      wasTouched = true;
-      pressMs = ms;
-      sx = tx;
-      sy = ty;
-      longFired = false;
-    }
-  } else if (wasTouched) {
-    wasTouched = false;
-    uint32_t dur = ms - pressMs;
-    if (!longFired && dur < 750) {
-      Serial.printf("[TOUCH] tap %u,%u (%lums)\n", sx, sy, (unsigned long)dur);
-      onTap(sx, sy);
-    }
-  }
+  autoUpdate(now);
+  screensUpdate(now);
 
-  if (wasTouched && !longFired && (ms - pressMs) > 850) {
-    longFired = true;
-    Serial.printf("[TOUCH] long %u,%u\n", sx, sy);
-    onLong(sx, sy);
+  // Values on the main screen and overlays change continuously, so repaint at
+  // a steady low rate in addition to dirty-driven repaints.
+  uint32_t interval = 250;
+  if (g_ui.dirty || now - g_ui.lastRenderMs >= interval) {
+    g_ui.dirty = false;
+    g_ui.lastRenderMs = now;
+    renderAll(now);
+    gfx->flush();
   }
-
-  if (s_screen == SCR_BOOT && ms - s_bootMs > 1500) {
-    goMain();
-  }
-  if (s_screen == SCR_MAIN && s_okFocus && ms - s_okFocusMs > 5000) {
-    s_okFocus = false;
-    s_dirty = true;
-  }
-
-  if (s_dirty) {
-    s_dirty = false;
-    render();
-  }
-  delay(10);
 }
+
+
