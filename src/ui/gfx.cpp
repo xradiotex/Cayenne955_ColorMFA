@@ -1,22 +1,47 @@
 #include "gfx.h"
 
+#include <Arduino.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <esp_heap_caps.h>
 
 #include "display.h"
+#include "../assets/assets.h"
 
 const BitmapFont &F12 = font12;
 const BitmapFont &F16 = font16;
 const BitmapFont &F20 = font20;
-const BitmapFont &F24 = font24;
-const BitmapFont &F24B = font24b;
+// 2.0.0: main 24px font is the original extracted ColorMFA alpha font.
+const BitmapFont &F24 = font_orig;
+const BitmapFont &F24B = font_orig;
 const BitmapFont &F32 = font32;
 const BitmapFont &F48 = font48;
 
 static inline uint8_t cr(uint16_t c) { return (uint8_t)((c >> 11) & 0x1F) * 255 / 31; }
 static inline uint8_t cg(uint16_t c) { return (uint8_t)((c >> 5) & 0x3F) * 255 / 63; }
 static inline uint8_t cb(uint16_t c) { return (uint8_t)(c & 0x1F) * 255 / 31; }
+
+static inline uint16_t rgba5551To565(uint16_t v) {
+  uint16_t r = v & 31, g = (v >> 5) & 31, b = (v >> 10) & 31;
+  uint16_t g6 = (uint16_t)((g << 1) | (g >> 4));
+  return (uint16_t)((r << 11) | (g6 << 5) | b);
+}
+
+// Alpha blend directly into the canvas framebuffer. a = 0..31 (5-bit coverage).
+static inline void blendPixel(int x, int y, uint16_t c, uint8_t a) {
+  if ((unsigned)x >= UI_W || (unsigned)y >= UI_H || a == 0) return;
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  uint16_t &d = fb[y * UI_W + x];
+  if (a >= 31) { d = c; return; }
+  int dr = (d >> 11) & 31, dg = (d >> 5) & 63, db = d & 31;
+  int sr = (c >> 11) & 31, sg = (c >> 5) & 63, sb = c & 31;
+  int r = dr + (sr - dr) * a / 31;
+  int g = dg + (sg - dg) * a / 31;
+  int b = db + (sb - db) * a / 31;
+  d = (uint16_t)((r << 11) | (g << 5) | b);
+}
 
 uint16_t blend565(uint16_t a, uint16_t b, uint8_t t) {
   int r = cr(a) + (cr(b) - cr(a)) * t / 255;
@@ -73,11 +98,27 @@ int textW(const char *s, const BitmapFont &f) {
   return w;
 }
 
+static void drawAlphaGlyph(int x, int y, const FontGlyph *g, const BitmapFont &f,
+                           uint16_t color) {
+  const uint8_t *bm = f.bitmap + g->off;
+  int idx = 0;
+  for (int yy = 0; yy < g->h; yy++) {
+    for (int xx = 0; xx < g->w; xx++, idx++) {
+      uint8_t nb = pgm_read_byte(bm + (idx >> 1));
+      uint8_t a = (idx & 1) ? (uint8_t)(nb >> 4) : (uint8_t)(nb & 15);
+      if (a) blendPixel(x + g->xoff + xx, y + g->yoff + yy, color, (uint8_t)(a * 2));
+    }
+  }
+}
+
 void text(int x, int y, const char *s, const BitmapFont &f, uint16_t color) {
   while (*s) {
     const FontGlyph *g = findGlyph(f, nextCodepoint(s));
     if (!g) continue;
-    if (g->w && g->h) gfx->drawBitmap(x + g->xoff, y + g->yoff, f.bitmap + g->off, g->w, g->h, color);
+    if (g->w && g->h) {
+      if (f.alpha) drawAlphaGlyph(x, y, g, f, color);
+      else gfx->drawBitmap(x + g->xoff, y + g->yoff, f.bitmap + g->off, g->w, g->h, color);
+    }
     x += g->adv;
   }
 }
@@ -271,6 +312,16 @@ void drawCross(int x, int y, int size, uint16_t color) {
 
 // ------------------------------------------------------------------ background
 void drawBackground(uint8_t style) {
+  // 2.0.0: original ColorMFA backgrounds (decoded straight into the canvas buffer).
+  if (style >= 3 && style < BG_STYLE_COUNT) {
+    int idx = (int)style - 3;
+    uint8_t *fb = (uint8_t *)gfx->getFramebuffer();
+    if (fb && idx < 12 &&
+        assetsLz4Decode(fb, g_bgAssets[idx].rawSize, g_bgAssets[idx].data,
+                        g_bgAssets[idx].compSize)) {
+      return;
+    }
+  }
   gfx->fillScreen(g_theme.bg);
   if (style == 2) return;
   // Subtle diagonal panels, similar to the original ColorMFA background.
@@ -584,7 +635,77 @@ static void iconAccel(int cx, int cy, int s, uint16_t c) {
   gfx->drawLine(cx + s / 3, cy - s / 3, cx + s / 3, cy + s / 3, c);
 }
 
+// Original ColorMFA icon record for each IconKind (0 = procedural fallback).
+static const uint16_t kIconAssetMap[IC_COUNT] = {
+    0,    // IC_NONE
+    361,  // IC_WARN
+    367,  // IC_OIL
+    798,  // IC_WRENCH
+    797,  // IC_GEAR
+    795,  // IC_BELT
+    512,  // IC_BRAKE
+    802,  // IC_FILTER
+    364,  // IC_FUEL
+    369,  // IC_TEMP
+    357,  // IC_BATT
+    506,  // IC_BOOST
+    529,  // IC_SPEED
+    537,  // IC_RPM
+    0,    // IC_TORQUE
+    490,  // IC_DOOR
+    388,  // IC_SEATBELT
+    374,  // IC_TPMS
+    0,    // IC_NAVI
+    798,  // IC_SERVICE
+    0,    // IC_INFO
+    377,  // IC_ENGINE
+    526,  // IC_LOCK
+    363,  // IC_LIGHT
+    0,    // IC_WIPER
+    0,    // IC_WINDOW
+    398,  // IC_SUSP
+    0,    // IC_PDC
+    0,    // IC_CLOCK
+    369,  // IC_THERMO
+    0,    // IC_ACCEL
+};
+
+static const MaskIcon *findMaskIcon(uint16_t id) {
+  for (uint16_t i = 0; i < g_maskIconCount; i++) {
+    if (g_maskIcons[i].id == id) return &g_maskIcons[i];
+  }
+  return nullptr;
+}
+
+static void drawOriginalIcon(uint16_t id, int cx, int cy, int s, uint16_t color) {
+  const MaskIcon *a = findMaskIcon(id);
+  if (!a || s <= 0) return;
+  int dw, dh;
+  if (a->w >= a->h) {
+    dw = s;
+    dh = s * a->h / a->w;
+    if (dh < 1) dh = 1;
+  } else {
+    dh = s;
+    dw = s * a->w / a->h;
+    if (dw < 1) dw = 1;
+  }
+  int x0 = cx - dw / 2, y0 = cy - dh / 2;
+  for (int y = 0; y < dh; y++) {
+    int sy = y * a->h / dh;
+    for (int x = 0; x < dw; x++) {
+      int sx = x * a->w / dw;
+      uint8_t v = pgm_read_byte(a->mask + sy * a->w + sx) & 31;
+      if (v) blendPixel(x0 + x, y0 + y, color, v);
+    }
+  }
+}
+
 void drawIcon(uint8_t kind, int cx, int cy, int s, uint16_t c) {
+  if (kind < IC_COUNT && kIconAssetMap[kind]) {
+    drawOriginalIcon(kIconAssetMap[kind], cx, cy, s, c);
+    return;
+  }
   switch (kind) {
     case IC_WARN: iconWarn(cx, cy, s, c); break;
     case IC_OIL: iconOil(cx, cy, s, c); break;
@@ -621,8 +742,100 @@ void drawIcon(uint8_t kind, int cx, int cy, int s, uint16_t c) {
 }
 
 // ------------------------------------------------------------------ car views
+static uint16_t *s_carBuf = nullptr;
+static int s_carVariant = -1;
+
+static bool loadCarSprite(uint8_t variant) {
+  if (variant > 1) variant = 0;
+  if (!s_carBuf) {
+    s_carBuf = (uint16_t *)heap_caps_malloc(124 * 81 * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_carBuf) s_carBuf = (uint16_t *)malloc(124 * 81 * 2);
+  }
+  if (!s_carBuf) return false;
+  if (s_carVariant == variant) return true;
+  const AssetBlob &b = g_carAssets[variant];
+  if (!assetsLz4Decode((uint8_t *)s_carBuf, b.rawSize, b.data, b.compSize)) return false;
+  s_carVariant = variant;
+  return true;
+}
+
 void drawCarTop(int cx, int cy, int w, int h, const DoorState &doors, bool pdc,
                 const uint8_t *front, const uint8_t *rear, bool redDoors) {
+  uint8_t variant = (uint8_t)(g_cfg.carStyle == 1 ? 1 : 0);
+  if (loadCarSprite(variant)) {
+    // Original ColorMFA top-view car (rec 1269/1280, left 124x81 sprite).
+    const int sx0 = 22, sy0 = 4, sw = 80, sh = 77;
+    int dw, dh;
+    if ((long)w * sh <= (long)h * sw) {
+      dw = w;
+      dh = (int)((long)w * sh / sw);
+    } else {
+      dh = h;
+      dw = (int)((long)h * sw / sh);
+    }
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    int x = cx - dw / 2, y = cy - dh / 2;
+    uint16_t *fb = gfx->getFramebuffer();
+    if (fb) {
+      for (int yy = 0; yy < dh; yy++) {
+        int sy = sy0 + yy * sh / dh;
+        int py = y + yy;
+        if ((unsigned)py >= UI_H) continue;
+        for (int xx = 0; xx < dw; xx++) {
+          int sx = sx0 + xx * sw / dw;
+          uint16_t v = s_carBuf[sy * 124 + sx];
+          if (!(v & 0x8000)) continue;
+          int px = x + xx;
+          if ((unsigned)px >= UI_W) continue;
+          fb[py * UI_W + px] = rgba5551To565(v);
+        }
+      }
+    }
+    // Open doors / hood / trunk indicators over the original car sprite.
+    uint16_t dc = redDoors ? C(220, 30, 30) : C(190, 60, 60);
+    int bx0 = x + dw * 17 / 100, bx1 = x + dw * 83 / 100;
+    if (doors.fl) {
+      gfx->fillTriangle(bx0, y + dh * 24 / 100, x + dw * 1 / 100, y + dh * 14 / 100,
+                        bx0, y + dh * 44 / 100, dc);
+    }
+    if (doors.fr) {
+      gfx->fillTriangle(bx1, y + dh * 24 / 100, x + dw * 99 / 100, y + dh * 14 / 100,
+                        bx1, y + dh * 44 / 100, dc);
+    }
+    if (doors.rl) {
+      gfx->fillTriangle(bx0, y + dh * 55 / 100, x + dw * 1 / 100, y + dh * 45 / 100,
+                        bx0, y + dh * 76 / 100, dc);
+    }
+    if (doors.rr) {
+      gfx->fillTriangle(bx1, y + dh * 55 / 100, x + dw * 99 / 100, y + dh * 45 / 100,
+                        bx1, y + dh * 76 / 100, dc);
+    }
+    if (doors.hood) gfx->fillRect(bx0, y - 4, bx1 - bx0, 4, dc);
+    if (doors.trunk) gfx->fillRect(bx0, y + dh, bx1 - bx0, 4, dc);
+    if (pdc && front && rear) {
+      for (int i = 0; i < 4; i++) {
+        int col = front[i] < 35 ? C(255, 40, 40) : front[i] < 80 ? C(255, 190, 40) : C(90, 200, 90);
+        for (int k = 1; k <= 3; k++) {
+          int r = 12 + k * 12;
+          for (int a = 205; a <= 335; a += 12) {
+            float rad = a * PI / 180;
+            gfx->drawPixel(cx + cosf(rad) * r, y - 4 + sinf(rad) * r, col);
+          }
+        }
+        int col2 = rear[i] < 35 ? C(255, 40, 40) : rear[i] < 80 ? C(255, 190, 40) : C(90, 200, 90);
+        for (int k = 1; k <= 3; k++) {
+          int r = 12 + k * 12;
+          for (int a = 25; a <= 155; a += 12) {
+            float rad = a * PI / 180;
+            gfx->drawPixel(cx + cosf(rad) * r, y + dh + 4 + sinf(rad) * r, col2);
+          }
+        }
+      }
+    }
+    return;
+  }
+  // Procedural fallback (if PSRAM/RAM allocation failed).
   uint16_t body = C(190, 190, 190);
   uint16_t glass = C(55, 60, 70);
   int bw = w * 44 / 100;
@@ -632,51 +845,10 @@ void drawCarTop(int cx, int cy, int w, int h, const DoorState &doors, bool pdc,
   gfx->fillRoundRect(x + bw / 6, y + bh / 6, bw * 2 / 3, bh / 4, 6, glass);
   gfx->fillRoundRect(x + bw / 6, y + bh / 2, bw * 2 / 3, bh / 4, 6, glass);
   gfx->fillRoundRect(x + bw / 5, y + bh / 3, bw * 3 / 5, bh / 3, 6, C(210, 210, 210));
-  // wheels
   gfx->fillRoundRect(x - 5, y + bh / 5, 6, bh / 5, 3, C(25, 25, 25));
   gfx->fillRoundRect(x + bw - 1, y + bh / 5, 6, bh / 5, 3, C(25, 25, 25));
   gfx->fillRoundRect(x - 5, y + bh * 3 / 5, 6, bh / 5, 3, C(25, 25, 25));
   gfx->fillRoundRect(x + bw - 1, y + bh * 3 / 5, 6, bh / 5, 3, C(25, 25, 25));
-  // open doors: red flaps
-  uint16_t dc = redDoors ? C(220, 30, 30) : C(190, 60, 60);
-  if (doors.fl) {
-    gfx->fillTriangle(x, y + bh * 22 / 100, x - w * 16 / 100, y + bh * 10 / 100,
-                      x, y + bh * 44 / 100, dc);
-  }
-  if (doors.fr) {
-    gfx->fillTriangle(x + bw, y + bh * 22 / 100, x + bw + w * 16 / 100,
-                      y + bh * 10 / 100, x + bw, y + bh * 44 / 100, dc);
-  }
-  if (doors.rl) {
-    gfx->fillTriangle(x, y + bh * 55 / 100, x - w * 16 / 100, y + bh * 42 / 100,
-                      x, y + bh * 78 / 100, dc);
-  }
-  if (doors.rr) {
-    gfx->fillTriangle(x + bw, y + bh * 55 / 100, x + bw + w * 16 / 100,
-                      y + bh * 42 / 100, x + bw, y + bh * 78 / 100, dc);
-  }
-  if (doors.hood) gfx->fillRect(x + bw / 5, y - 3, bw * 3 / 5, 4, dc);
-  if (doors.trunk) gfx->fillRect(x + bw / 5, y + bh - 1, bw * 3 / 5, 4, dc);
-  if (pdc && front && rear) {
-    for (int i = 0; i < 4; i++) {
-      int col = front[i] < 35 ? C(255, 40, 40) : front[i] < 80 ? C(255, 190, 40) : C(90, 200, 90);
-      for (int k = 1; k <= 3; k++) {
-        int r = 12 + k * 12;
-        for (int a = 205; a <= 335; a += 12) {
-          float rad = a * PI / 180;
-          gfx->drawPixel(cx + cosf(rad) * r, y - 4 + sinf(rad) * r, col);
-        }
-      }
-      int col2 = rear[i] < 35 ? C(255, 40, 40) : rear[i] < 80 ? C(255, 190, 40) : C(90, 200, 90);
-      for (int k = 1; k <= 3; k++) {
-        int r = 12 + k * 12;
-        for (int a = 25; a <= 155; a += 12) {
-          float rad = a * PI / 180;
-          gfx->drawPixel(cx + cosf(rad) * r, y + bh + 4 + sinf(rad) * r, col2);
-        }
-      }
-    }
-  }
 }
 
 void drawCarSide(int cx, int cy, int w, int h, uint16_t color, bool arrowUp) {
@@ -700,30 +872,83 @@ static void gaugePoint(int cx, int cy, float r, float frac, int &x, int &y) {
   y = cy + sinf(a) * r;
 }
 
+static uint16_t *s_faceBuf = nullptr;
+static int s_faceId = -1;
+
+static bool ensureGaugeFace(uint16_t id) {
+  int idx = -1;
+  for (int i = 0; i < (int)(sizeof(g_gaugeFaceIds) / sizeof(g_gaugeFaceIds[0])); i++)
+    if (g_gaugeFaceIds[i] == id) { idx = i; break; }
+  if (idx < 0) return false;
+  if (!s_faceBuf) {
+    s_faceBuf = (uint16_t *)heap_caps_malloc(286 * 286 * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_faceBuf) s_faceBuf = (uint16_t *)malloc(286 * 286 * 2);
+  }
+  if (!s_faceBuf) return false;
+  if (s_faceId == (int)id) return true;
+  const AssetBlob &b = g_gaugeFaceAssets[idx];
+  if (!assetsLz4Decode((uint8_t *)s_faceBuf, b.rawSize, b.data, b.compSize)) return false;
+  s_faceId = id;
+  return true;
+}
+
+static void drawGaugeFaceScaled(int cx, int cy, int diam) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb || !s_faceBuf) return;
+  int x0 = cx - diam / 2, y0 = cy - diam / 2;
+  for (int dy = 0; dy < diam; dy++) {
+    int sy = dy * 286 / diam;
+    int py = y0 + dy;
+    if ((unsigned)py >= UI_H) continue;
+    for (int dx = 0; dx < diam; dx++) {
+      int sx = dx * 286 / diam;
+      uint16_t v = s_faceBuf[sy * 286 + sx];
+      if (!(v & 0x8000)) continue;
+      int px = x0 + dx;
+      if ((unsigned)px >= UI_W) continue;
+      fb[py * UI_W + px] = rgba5551To565(v);
+    }
+  }
+}
+
 void drawGauge(int cx, int cy, int r, float minV, float maxV, float value,
                const char *title, const char *unit, uint8_t decimals,
                bool hasMax, float maxVMark, bool hasRecent, float recentMark,
                uint16_t accent) {
-  gfx->fillCircle(cx, cy, r, C(12, 12, 14));
-  gfx->drawCircle(cx, cy, r, C(80, 80, 86));
-  gfx->drawCircle(cx, cy, r - 2, C(38, 38, 42));
-  // ticks
-  for (int i = 0; i <= 40; i++) {
-    float f = i / 40.0f;
-    int x1, y1, x2, y2;
-    bool major = (i % 5 == 0);
-    gaugePoint(cx, cy, r - 4, f, x1, y1);
-    gaugePoint(cx, cy, r - (major ? 15 : 9), f, x2, y2);
-    gfx->drawLine(x1, y1, x2, y2, major ? C(230, 230, 230) : C(130, 130, 135));
-  }
-  // scale labels (0, 25, 50, 75, 100%)
-  for (int i = 0; i <= 4; i++) {
-    float f = i / 4.0f;
-    int x, y;
-    gaugePoint(cx, cy, r - 27, f, x, y);
-    char b[16];
-    snprintf(b, sizeof(b), "%d", (int)lroundf(minV + (maxV - minV) * f));
-    textC(x, y - 7, b, F12, C(210, 210, 210));
+  bool origFace = false;
+  if (title && !strcmp(title, "Boost")) origFace = ensureGaugeFace(575);
+  else if (title && !strcmp(title, "RPM")) origFace = ensureGaugeFace(587);
+  else if (title && !strcmp(title, "Coolant")) origFace = ensureGaugeFace(583);
+  else if (title && !strcmp(title, "Oil Temp")) origFace = ensureGaugeFace(585);
+  else if (title && !strcmp(title, "Voltage")) origFace = ensureGaugeFace(595);
+  else if (title && !strcmp(title, "Torque")) origFace = ensureGaugeFace(591);
+  else if (title && !strcmp(title, "Accelerator")) origFace = ensureGaugeFace(597);
+
+  if (origFace) {
+    gfx->fillCircle(cx, cy, r, C(12, 12, 14));
+    drawGaugeFaceScaled(cx, cy, r * 2);
+  } else {
+    gfx->fillCircle(cx, cy, r, C(12, 12, 14));
+    gfx->drawCircle(cx, cy, r, C(80, 80, 86));
+    gfx->drawCircle(cx, cy, r - 2, C(38, 38, 42));
+    // ticks
+    for (int i = 0; i <= 40; i++) {
+      float f = i / 40.0f;
+      int x1, y1, x2, y2;
+      bool major = (i % 5 == 0);
+      gaugePoint(cx, cy, r - 4, f, x1, y1);
+      gaugePoint(cx, cy, r - (major ? 15 : 9), f, x2, y2);
+      gfx->drawLine(x1, y1, x2, y2, major ? C(230, 230, 230) : C(130, 130, 135));
+    }
+    // scale labels (0, 25, 50, 75, 100%)
+    for (int i = 0; i <= 4; i++) {
+      float f = i / 4.0f;
+      int x, y;
+      gaugePoint(cx, cy, r - 27, f, x, y);
+      char b[16];
+      snprintf(b, sizeof(b), "%d", (int)lroundf(minV + (maxV - minV) * f));
+      textC(x, y - 7, b, F12, C(210, 210, 210));
+    }
   }
   // markers
   if (hasMax) {
@@ -761,13 +986,16 @@ void drawGauge(int cx, int cy, int r, float minV, float maxV, float value,
   if (decimals == 0) snprintf(val, sizeof(val), "%d", (int)lroundf(value));
   else snprintf(val, sizeof(val), "%.*f", decimals, value);
   textC(cx, cy + r / 4, val, F24B, g_theme.text);
-  if (title && *title) textC(cx, cy + r / 4 + 30, title, F16, g_theme.dim);
-  if (unit && *unit) textC(cx, cy + r / 4 + 48, unit, F12, g_theme.dim);
+  if (!origFace) {
+    if (title && *title) textC(cx, cy + r / 4 + 30, title, F16, g_theme.dim);
+    if (unit && *unit) textC(cx, cy + r / 4 + 48, unit, F12, g_theme.dim);
+  }
 }
 
 void drawGForce(int cx, int cy, int r, float lat, float lon, float maxLat,
                 float maxLon) {
   gfx->fillCircle(cx, cy, r, C(12, 12, 14));
+  if (ensureGaugeFace(598)) drawGaugeFaceScaled(cx, cy, r * 2);
   for (int i = 1; i <= 3; i++) gfx->drawCircle(cx, cy, r * i / 3, C(70, 70, 76));
   gfx->drawCircle(cx, cy, r, C(110, 110, 116));
   gfx->drawFastHLine(cx - r, cy, r * 2, C(60, 60, 66));

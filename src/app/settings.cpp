@@ -103,7 +103,7 @@ void settingsDefaults() {
 
   g_cfg.colorPreset = 0;
   g_cfg.customFont = 0; g_cfg.customIcon = 0; g_cfg.customAccent = 1; g_cfg.customBg = 10;
-  g_cfg.bgMain = 0; g_cfg.bgMenu = 0;
+  g_cfg.bgMain = 3; g_cfg.bgMenu = 10;  // original VW blue / Radar backgrounds
   g_cfg.topRadio = 1; g_cfg.topIcons = 0; g_cfg.topHeater = 0;
   g_cfg.topParam1 = P_COOLANT; g_cfg.topParam2 = P_BOOST;
   g_cfg.midMask = 0x000FFFFEUL;  // all built-in parameters P_CUR_CONSUMP..P_THROTTLE

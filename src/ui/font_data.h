@@ -3,7 +3,8 @@
 #include <stdint.h>
 
 struct FontGlyph { uint16_t cp; uint8_t w, h; int8_t xoff, yoff; uint8_t adv; uint32_t off; };
-struct BitmapFont { uint8_t lineHeight; const FontGlyph *glyphs; uint16_t count; const uint8_t *bitmap; };
+// alpha: 0 = 1-bit bitmap (legacy fonts), 1 = 4-bit alpha bitmap (original ColorMFA font)
+struct BitmapFont { uint8_t lineHeight; const FontGlyph *glyphs; uint16_t count; const uint8_t *bitmap; uint8_t alpha; };
 
 // font12: 12px, lineHeight=14, ascent=11, 183 glyphs, 1956 bytes
 static const uint8_t font12_bitmap[] = {

@@ -8,6 +8,7 @@
 #include "app.h"
 #include "display.h"
 #include "gfx.h"
+#include "../assets/assets.h"
 
 // ---------------------------------------------------------------- units
 struct UnitSel {
@@ -909,7 +910,7 @@ static void renderGraphView() {
 
 static void renderGauges() {
   drawBackground(g_cfg.bgMenu);
-  drawHeader("Приборы", true);
+  drawHeader(g_origStrings[ORIG_STR_GAUGES], true);
   uint8_t g = g_ui.gaugeType % kGaugeCount;
   if (g == 7) {
     const VehicleState &s = g_veh.st;

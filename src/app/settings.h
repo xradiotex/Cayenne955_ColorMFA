@@ -5,9 +5,9 @@
 #include <stddef.h>
 
 #define FW_NAME "Cayenne955_ColorMFA"
-#define FW_VERSION "1.0.0"
+#define FW_VERSION "2.0.0"
 #define FW_MAGIC 0x434D4631UL  // "CMF1"
-#define FW_VER_NUM 100
+#define FW_VER_NUM 200
 
 enum ButtonId : uint8_t { BTN_UP = 0, BTN_DOWN = 1, BTN_RESET = 2, BTN_COUNT = 3 };
 

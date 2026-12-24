@@ -16,6 +16,7 @@
 #define DOCK_H 50
 #define ROW_H 36
 #define VIS_ROWS 9
+#define BG_STYLE_COUNT 15  // 0..2 procedural, 3..14 original ColorMFA backgrounds
 
 extern Arduino_Canvas *gfx;
 
@@ -23,6 +24,7 @@ static inline uint16_t C(uint8_t r, uint8_t g, uint8_t b) {
   return rgb565(r, g, b);
 }
 
+extern const BitmapFont font_orig;  // original ColorMFA 24x28 alpha font
 extern const BitmapFont &F12;
 extern const BitmapFont &F16;
 extern const BitmapFont &F20;

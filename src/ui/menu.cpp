@@ -28,7 +28,10 @@ static const char *kPressNames[2] = {"bar", "psi"};
 static const char *kTorqueNames[2] = {"Нм", "фунт-фут"};
 static const char *kColorPresetNames[6] = {"Красный", "Зеленый", "Синий", "Оранжевый",
                                            "Белый", "Свои настройки"};
-static const char *kBgNames[3] = {"Стандарт", "Темный", "Без узора"};
+static const char *kBgNames[BG_STYLE_COUNT] = {
+    "Стандарт", "Темный", "Без узора",
+    "VW медь", "VW золото", "Ford медь", "Ford золото",
+    "Карбон", "Металл", "Соты", "Радар", "Сетка", "Шахматы", "Туннель", "Лучи"};
 static const char *kCarNames[3] = {"Вид сверху", "Вид сбоку", "Без авто"};
 static const char *kPoweroffNames[4] = {"Отключено", "Данные БК1", "Данные БК2", "Картинка"};
 static const char *kSplashNames[3] = {"ColorMFA", "Автомобиль", "Логотип"};
@@ -347,8 +350,8 @@ void fieldFormat(uint16_t fld, int16_t arg, int16_t arg2, char *buf, size_t n) {
       snprintf(buf, n, "%s", paletteName(idx));
       break;
     }
-    case FLD_BG_MAIN: snprintf(buf, n, "%s", kBgNames[g_cfg.bgMain < 3 ? g_cfg.bgMain : 0]); break;
-    case FLD_BG_MENU: snprintf(buf, n, "%s", kBgNames[g_cfg.bgMenu < 3 ? g_cfg.bgMenu : 0]); break;
+    case FLD_BG_MAIN: snprintf(buf, n, "%s", kBgNames[g_cfg.bgMain < BG_STYLE_COUNT ? g_cfg.bgMain : 0]); break;
+    case FLD_BG_MENU: snprintf(buf, n, "%s", kBgNames[g_cfg.bgMenu < BG_STYLE_COUNT ? g_cfg.bgMenu : 0]); break;
     case FLD_CAR_STYLE: snprintf(buf, n, "%s", kCarNames[g_cfg.carStyle < 3 ? g_cfg.carStyle : 0]); break;
     case FLD_POWEROFF_MODE:
       snprintf(buf, n, "%s", kPoweroffNames[g_cfg.poweroffMode < 4 ? g_cfg.poweroffMode : 0]);
@@ -713,8 +716,8 @@ void fieldAdjust(uint16_t fld, int16_t arg, int8_t dir) {
       theme = true;
       break;
     }
-    case FLD_BG_MAIN: g_cfg.bgMain = (uint8_t)((g_cfg.bgMain + (d > 0 ? 1 : 2)) % 3); theme = true; break;
-    case FLD_BG_MENU: g_cfg.bgMenu = (uint8_t)((g_cfg.bgMenu + (d > 0 ? 1 : 2)) % 3); theme = true; break;
+    case FLD_BG_MAIN: g_cfg.bgMain = (uint8_t)((g_cfg.bgMain + (d > 0 ? 1 : BG_STYLE_COUNT - 1)) % BG_STYLE_COUNT); theme = true; break;
+    case FLD_BG_MENU: g_cfg.bgMenu = (uint8_t)((g_cfg.bgMenu + (d > 0 ? 1 : BG_STYLE_COUNT - 1)) % BG_STYLE_COUNT); theme = true; break;
     case FLD_CAR_STYLE: g_cfg.carStyle = (uint8_t)((g_cfg.carStyle + (d > 0 ? 1 : 2)) % 3); break;
     case FLD_POWEROFF_MODE:
       g_cfg.poweroffMode = (uint8_t)((g_cfg.poweroffMode + (d > 0 ? 1 : 3)) % 4);
@@ -2106,10 +2109,10 @@ void pickerBuild() {
       break;
     }
     case PK_BG_MAIN:
-      for (uint8_t i = 0; i < 3; i++) pickerAdd(mv, kBgNames[i], g_cfg.bgMain == i, radio);
+      for (uint8_t i = 0; i < BG_STYLE_COUNT; i++) pickerAdd(mv, kBgNames[i], g_cfg.bgMain == i, radio);
       break;
     case PK_BG_MENU:
-      for (uint8_t i = 0; i < 3; i++) pickerAdd(mv, kBgNames[i], g_cfg.bgMenu == i, radio);
+      for (uint8_t i = 0; i < BG_STYLE_COUNT; i++) pickerAdd(mv, kBgNames[i], g_cfg.bgMenu == i, radio);
       break;
     case PK_CAR:
       for (uint8_t i = 0; i < 3; i++) pickerAdd(mv, kCarNames[i], g_cfg.carStyle == i, radio);
@@ -2260,8 +2263,8 @@ static void pickerApply(int idx) {
         theme = true;
       }
       break;
-    case PK_BG_MAIN: if (idx < 3) { g_cfg.bgMain = idx; theme = true; } break;
-    case PK_BG_MENU: if (idx < 3) { g_cfg.bgMenu = idx; theme = true; } break;
+    case PK_BG_MAIN: if (idx < BG_STYLE_COUNT) { g_cfg.bgMain = idx; theme = true; } break;
+    case PK_BG_MENU: if (idx < BG_STYLE_COUNT) { g_cfg.bgMenu = idx; theme = true; } break;
     case PK_CAR: if (idx < 3) g_cfg.carStyle = idx; break;
     case PK_POWEROFF: if (idx < 4) g_cfg.poweroffMode = idx; break;
     case PK_SPLASH: if (idx < 3) g_cfg.splashStyle = idx; break;
