@@ -34,6 +34,7 @@ enum ScreenId : uint16_t {
   SCR_ACCEL,
   SCR_GRAPHS,
   SCR_GRAPH_VIEW,
+  SCR_MAINSCREEN,
   SCR_GAUGES,
   // Settings
   SCR_SPEEDLIMIT,
@@ -169,7 +170,14 @@ enum ActionId : uint16_t {
   ACT_PROFILE_EDIT,
   ACT_OBD_PARAM,
   ACT_GRAPH_CLEAR,
-  ACT_OPEN_OVERLAY
+  ACT_OPEN_OVERLAY,
+  ACT_CAN_LEARN_UP,
+  ACT_CAN_LEARN_DOWN,
+  ACT_CAN_LEARN_RESET,
+  ACT_CAN_CLEAR,
+  ACT_CAN_BITRATE,
+  ACT_CAN_MONITOR,
+  ACT_CAN_LISTEN
 };
 
 // ---------------------------------------------------------------- fields

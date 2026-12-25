@@ -8,9 +8,8 @@
 #include "app.h"
 #include "display.h"
 #include "gfx.h"
+#include "../vehicle/can.h"
 
-
-#define LIST_Y 76
 
 // ---------------------------------------------------------------- labels
 static const char *kLangNames[LANG_COUNT] = {
@@ -781,6 +780,7 @@ bool isMenuScreen(uint16_t scr) {
     case SCR_MEAS:
     case SCR_SETTINGS:
     case SCR_GRAPHICS:
+    case SCR_MAINSCREEN:
     case SCR_DIAG:
     case SCR_SYSTEM:
     case SCR_SERVICE:
@@ -919,14 +919,17 @@ void menuBuild(uint16_t scr) {
       beginMenu(mv, "Меню");
       addSub(mv, "Измерения", SCR_MEAS);
       addSub(mv, "Параметры", SCR_SETTINGS);
-      addSub(mv, "Графика", SCR_GRAPHICS);
       addSub(mv, "Диагностика", SCR_DIAG);
       char b[12];
       snprintf(b, sizeof(b), "%u", (unsigned)g_ui.msgCount);
       addSub(mv, "Сообщения", SCR_MESSAGES, g_ui.msgCount ? b : ">");
       addSub(mv, "Служебные", SCR_SYSTEM);
       addSub(mv, "Сервис", SCR_SERVICE);
-      addBack(mv);
+      {
+        MenuRow &r = addBase(mv, RK_BACK, "Выход");
+        r.action = ACT_BACK;
+        snprintf(r.value, sizeof(r.value), ">");
+      }
       break;
     }
     case SCR_MEAS:
@@ -944,13 +947,16 @@ void menuBuild(uint16_t scr) {
       break;
     case SCR_SETTINGS:
       beginMenu(mv, "Параметры");
-      addSub(mv, "Огр. скорости", SCR_SPEEDLIMIT);
+      addSub(mv, "Огр.скорости", SCR_SPEEDLIMIT);
       addSub(mv, "ЭКО режим", SCR_ECO);
+      addSub(mv, "Пункты БК", SCR_MID_ITEMS);
       addSub(mv, "Калибровка", SCR_CALIB);
+      addSub(mv, "Графика", SCR_GRAPHICS);
       addSub(mv, "Режим АКПП", SCR_GEARBOX_MODE);
       addSub(mv, "Перекл. передач", SCR_GEARS);
       addSub(mv, "Навигация", SCR_NAVI_SET);
-      addSub(mv, "Кофе-брэйк", SCR_COFFEE);
+      addSub(mv, "Индекс шин", SCR_TIREINDEX);
+      addSub(mv, "Кофе брэйк", SCR_COFFEE);
       addSub(mv, "Разное", SCR_OTHER);
       addBack(mv);
       break;
@@ -958,25 +964,33 @@ void menuBuild(uint16_t scr) {
       beginMenu(mv, "Графика");
       addSub(mv, "Профили", SCR_PROFILES);
       addSub(mv, "Подложка", SCR_BG);
-      addSub(mv, "Цвета", SCR_COLORS);
-      addSub(mv, "Верхняя строка", SCR_TOPLINE);
-      addSub(mv, "Средняя область", SCR_MIDAREA);
-      addSub(mv, "Область ОК", SCR_OKAREA);
-      addSub(mv, "Нижняя область", SCR_BOTTOMAREA);
-      addSub(mv, "Гор. клавиши", SCR_HOTKEYS);
+      addSub(mv, "Основной экран", SCR_MAINSCREEN);
+      addSub(mv, "Эффекты БК", SCR_MID_EFFECTS);
       addSub(mv, "Заставка", SCR_SPLASH_CFG);
-      addSub(mv, "Отключение", SCR_POWEROFF);
-      addSub(mv, "Ожидание", SCR_WAITING);
       addSub(mv, "Яркость", SCR_BRIGHTNESS);
       addSub(mv, "Машина", SCR_CARIMAGE);
+      addSub(mv, "Цвета", SCR_COLORS);
+      addSub(mv, "Гор.клавиши", SCR_HOTKEYS);
+      addSub(mv, "Отключение", SCR_POWEROFF);
+      addSub(mv, "Ожидание", SCR_WAITING);
+      addSub(mv, "Приборы", SCR_GAUGES);
+      addSub(mv, "Пневмоподв.", SCR_SUSP_SET);
+      addBack(mv);
+      break;
+    case SCR_MAINSCREEN:
+      beginMenu(mv, "Основной экран");
+      addSub(mv, "Верхняя линия", SCR_TOPLINE);
+      addSub(mv, "Средняя область", SCR_MIDAREA);
+      addSub(mv, "Область 'OK'", SCR_OKAREA);
+      addSub(mv, "Нижняя область", SCR_BOTTOMAREA);
       addBack(mv);
       break;
     case SCR_DIAG: {
       beginMenu(mv, "Диагностика");
-      addSub(mv, "Выбор ECU", SCR_ECU_SELECT, Vehicle::ecuName(g_ui.ecuSelected));
+      addSub(mv, "Выбор блока", SCR_ECU_SELECT, Vehicle::ecuName(g_ui.ecuSelected));
       char b[24];
       snprintf(b, sizeof(b), "%03u >", (unsigned)g_ui.groupNum);
-      addSub(mv, "Блоки измерений", SCR_GROUP, b);
+      addSub(mv, "Блоки измер.", SCR_GROUP, b);
       snprintf(b, sizeof(b), "%u", (unsigned)g_veh.countFaultsForEcu(g_ui.ecuSelected));
       addAction(mv, "Читать ошибки", ACT_READ_FAULTS, 0, 0, b);
       addAction(mv, "Стереть ошибки", ACT_CLEAR_FAULTS_PROMPT);
@@ -993,7 +1007,7 @@ void menuBuild(uint16_t scr) {
       addSub(mv, "Комфорт", SCR_COMFORT);
       addSub(mv, "TPMS", SCR_TPMS);
       addSub(mv, "Пневмоподв.", SCR_SUSP_SET);
-      addSub(mv, "КАН-монитор", SCR_CANMON);
+      addSub(mv, "CAN-монитор", SCR_CANMON);
       addSub(mv, "Скринсэйв", SCR_SCREENSAVE);
       addSub(mv, "МоторИнфо", SCR_MOTORINFO);
       addSub(mv, "Прошивка", SCR_FIRMWARE);
@@ -1453,11 +1467,37 @@ void menuBuild(uint16_t scr) {
       addAction(mv, "Изменить уровень", ACT_DBG_SUSP, 0, 0, ">");
       addBack(mv);
       break;
-    case SCR_CANMON:
-      beginMenu(mv, "КАН-монитор");
+    case SCR_CANMON: {
+      beginMenu(mv, "CAN-монитор");
+      const CanConfig &cc = canConfig();
+      char b[48];
+      addInfo(mv, "Драйвер TWAI", canReady() ? "OK" : "нет");
+      addInfo(mv, "Скорость шины",
+              cc.bitrate == 1 ? "100 kbit/s" : (cc.bitrate == 2 ? "250 kbit/s" : "500 kbit/s"));
+      snprintf(b, sizeof(b), "%lu / %lu", (unsigned long)canDriveFramesSeen(),
+               (unsigned long)canFramesSeen());
+      addInfo(mv, "Кадры авто / все", b);
+      addInfo(mv, "Данные авто", canDataLive() ? "получены" : "нет (имитация)");
+      if (cc.btnId) {
+        snprintf(b, sizeof(b), "0x%03lX байт %u маска %02X",
+                 (unsigned long)cc.btnId, (unsigned)cc.btnByte, cc.btnMask);
+      } else {
+        snprintf(b, sizeof(b), "не обучены");
+      }
+      addInfo(mv, "Кнопки руля", b);
+      addAction(mv, "Сменить скорость шины", ACT_CAN_BITRATE, 0, 0, ">");
+      addAction(mv, cc.listenOnly ? "Режим: только приём" : "Режим: обычный",
+                ACT_CAN_LISTEN, 0, 0, ">");
+      addAction(mv, cc.monitor ? "Монитор: вкл" : "Монитор: выкл",
+                ACT_CAN_MONITOR, 0, 0, ">");
+      addAction(mv, "Обучение: ВВЕРХ", ACT_CAN_LEARN_UP, 0, 0, ">");
+      addAction(mv, "Обучение: ВНИЗ", ACT_CAN_LEARN_DOWN, 0, 0, ">");
+      addAction(mv, "Обучение: СБРОС", ACT_CAN_LEARN_RESET, 0, 0, ">");
+      addAction(mv, "Сбросить кнопки", ACT_CAN_CLEAR, 0, 0, ">");
       for (uint8_t i = 0; i < 8; i++) addToggle(mv, kCanmonNames[i], FLD_CANMON_ITEM, i);
       addBack(mv);
       break;
+    }
     case SCR_SCREENSAVE:
       beginMenu(mv, "Скринсэйв");
       addToggle(mv, "Включить", FLD_SS_EN);
@@ -1685,6 +1725,35 @@ void executeAction(uint16_t action, int16_t arg, int16_t arg2) {
       break;
     case ACT_OPEN_OVERLAY:
       openOverlay((OverlayId)arg);
+      break;
+    case ACT_CAN_LEARN_UP:
+      canStartLearn(1);
+      pushMessage(IC_INFO, "Обучение кнопки ВВЕРХ: нажмите переключатель", 0, 4, false);
+      break;
+    case ACT_CAN_LEARN_DOWN:
+      canStartLearn(2);
+      pushMessage(IC_INFO, "Обучение кнопки ВНИЗ: нажмите переключатель", 0, 4, false);
+      break;
+    case ACT_CAN_LEARN_RESET:
+      canStartLearn(3);
+      pushMessage(IC_INFO, "Обучение кнопки СБРОС: нажмите переключатель", 0, 4, false);
+      break;
+    case ACT_CAN_CLEAR:
+      canClearButtons();
+      pushMessage(IC_INFO, "Привязка кнопок руля сброшена", 0, 3, false);
+      menuBuild(g_ui.screen);
+      break;
+    case ACT_CAN_BITRATE:
+      canCycleBitrate();
+      menuBuild(g_ui.screen);
+      break;
+    case ACT_CAN_LISTEN:
+      canToggleListenOnly();
+      menuBuild(g_ui.screen);
+      break;
+    case ACT_CAN_MONITOR:
+      canToggleMonitor();
+      menuBuild(g_ui.screen);
       break;
     case ACT_CLEAR_MESSAGES:
       g_ui.msgCount = 0;
@@ -1950,7 +2019,7 @@ static void pickerTitle(const PickerCtx &p, char *out, size_t n) {
     case PK_EXT_ITEMS: snprintf(out, n, "Дополн. данные"); break;
     case PK_HEATERS: snprintf(out, n, "Подогревы"); break;
     case PK_WAITING: snprintf(out, n, "Экран ожидания"); break;
-    case PK_CANMON: snprintf(out, n, "КАН-монитор"); break;
+    case PK_CANMON: snprintf(out, n, "CAN-монитор"); break;
     case PK_BOOST_MODE: snprintf(out, n, "Режим наддува"); break;
     case PK_SPEED_SRC: snprintf(out, n, "Источник скорости"); break;
     case PK_AUTO_GEAR: snprintf(out, n, "Режим АКПП"); break;

@@ -304,8 +304,6 @@ static void showNextPopup(uint32_t now);
 static void ackPopup();
 static void initNameEditor();
 
-#define LIST_Y 76
-
 // ---------------------------------------------------------------- name editor
 static const char *kNameChars =
     "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
@@ -750,8 +748,8 @@ static void touchTapRow(int y) {
   }
   // Custom screens: tapping the upper half of the content area acts as UP,
   // the lower half acts as DOWN (handy for pages.
-  if (y >= 66 && y < DOCK_Y - 26) {
-    uint8_t b = (y < (66 + DOCK_Y - 26) / 2) ? BTN_UP : BTN_DOWN;
+  if (y >= TITLE_H && y < DOCK_Y - 26) {
+    uint8_t b = (y < (TITLE_H + DOCK_Y - 26) / 2) ? BTN_UP : BTN_DOWN;
     handleButton(b, EV_CLICK);
   }
 }
@@ -962,7 +960,8 @@ static void pollSerial() {
         uiSetScreen(SCR_MAIN);
         break;
       default:
-        break;  // ignore CR/LF and unknown keys
+        canSerialCommand(c);  // CAN monitor/bitrate/learn keys; ignores CR/LF
+        break;
     }
   }
 }
@@ -1002,48 +1001,43 @@ static void fmtValueUnit(uint8_t p, char *val, size_t vn, char *unit, size_t un)
 
 static void drawTopParam(int cx, uint8_t p) {
   if (p == P_NONE) return;
-  char val[32], unit[16];
+  char val[32], unit[16], comb[48];
   fmtValueUnit(p, val, sizeof(val), unit, sizeof(unit));
-  int vw = textW(val, F24B);
+  if (unit[0]) snprintf(comb, sizeof(comb), "%s %s", val, unit);
+  else snprintf(comb, sizeof(comb), "%s", val);
+  int vw = textW(comb, F16);
   int ix = cx - vw / 2;
-  if (g_cfg.topIcons) {
-    drawIcon(paramIcon(p), ix - 14, 17, 18, g_theme.icon);
-  }
-  drawEllipsisC(cx, 2, 150, val, F24B, g_theme.text);
-  if (!g_cfg.topIcons) {
-    drawEllipsisC(cx, 34, 150, unit[0] ? unit : paramName(p, false), F12, g_theme.dim);
-  } else {
-    drawEllipsisC(cx, 34, 150, paramName(p, false), F12, g_theme.dim);
-  }
+  if (g_cfg.topIcons) drawIcon(paramIcon(p), ix - 13, 16, 16, g_theme.icon);
+  drawEllipsisC(cx, 10, 150, comb, F16, g_theme.text);
 }
 
 static void drawCruiseMiddle() {
   const VehicleState &s = g_veh.st;
   char b[32];
   uint16_t col = s.cruiseEngaged ? g_theme.ok : g_theme.dim;
-  drawIcon(IC_SPEED, 160, 92, 30, col);
-  textC(160, 112, "КРУИЗ-КОНТРОЛЬ", F20, g_theme.accentHi);
+  drawIcon(IC_SPEED, 160, 128, 30, col);
+  textC(160, 146, "КРУИЗ-КОНТРОЛЬ", F20, g_theme.accentHi);
   snprintf(b, sizeof(b), "%u", (unsigned)s.cruiseSetSpeed);
-  textC(160, 140, b, F48, g_theme.text);
-  textC(160, 198, "км/ч", F24, g_theme.dim);
-  textC(160, 236, s.cruiseEngaged ? "Активен" : "Ожидание", F24B, col);
+  textC(160, 176, b, F48, g_theme.text);
+  textC(160, 234, "км/ч", F20, g_theme.dim);
+  textC(160, 270, s.cruiseEngaged ? "Активен" : "Ожидание", F24B, col);
   snprintf(b, sizeof(b), "Текущая: %.0f км/ч", s.speed);
-  textC(160, 272, b, F16, g_theme.dim);
+  textC(160, 306, b, F16, g_theme.dim);
 }
 
 static void drawNaviMiddle() {
   const VehicleState &s = g_veh.st;
   char b[64];
   int dir = s.naviTurn == 1 ? 2 : (s.naviTurn == 2 ? 3 : (s.naviTurn == 3 ? 1 : 0));
-  drawIcon(IC_NAVI, 160, 86, 24, g_theme.ok);
-  drawArrow(160, 148, 50, dir, g_theme.accentHi);
+  drawIcon(IC_NAVI, 160, 120, 24, g_theme.ok);
+  drawArrow(160, 182, 50, dir, g_theme.accentHi);
   if (s.naviDistM >= 1000) snprintf(b, sizeof(b), "%.1f км", s.naviDistM / 1000.0f);
   else snprintf(b, sizeof(b), "%u м", (unsigned)s.naviDistM);
-  textC(160, 194, b, F32, g_theme.text);
-  drawEllipsisC(160, 236, UI_W - 24, s.naviStreet, F24B, g_theme.text);
+  textC(160, 228, b, F32, g_theme.text);
+  drawEllipsisC(160, 270, UI_W - 24, s.naviStreet, F24B, g_theme.text);
   snprintf(b, sizeof(b), "Осталось %u км, %u мин", (unsigned)((s.naviRemainM + 500) / 1000),
            (unsigned)s.naviEtaMin);
-  textC(160, 276, b, F16, g_theme.dim);
+  textC(160, 310, b, F16, g_theme.dim);
 }
 
 static void renderMain(uint32_t now) {
@@ -1051,13 +1045,11 @@ static void renderMain(uint32_t now) {
   drawBackground(g_cfg.bgMain);
   char b[64], val[32], unit[16];
 
-  // ---------------------------------------------------------- top area (0..58)
+  // ---------------------------------------------------------- top area (0..52)
   bool radioMode = g_cfg.topRadio && s.radioOn;
   if (radioMode) {
-    text(10, 4, "МАГНИТОЛА", F12, g_theme.dim);
-    text(10, 20, s.radioLeft, F24B, g_theme.accentHi);
-    drawEllipsisR(UI_W - 10, 26, 210, s.radioRight, F20, g_theme.text);
-    drawIcon(IC_INFO, 24, 46, 12, g_theme.dim);
+    text(8, 10, s.radioLeft, F16, g_theme.text);
+    textR(UI_W - 8, 10, s.radioRight, F16, g_theme.text);
   } else {
     drawTopParam(80, g_cfg.topParam1);
     drawTopParam(240, g_cfg.topParam2);
@@ -1065,18 +1057,18 @@ static void renderMain(uint32_t now) {
       int n = 0;
       for (uint8_t i = 0; i < 4; i++) {
         if ((g_cfg.topHeater >> i) & 1) {
-          drawIcon(IC_TEMP, 130 + n * 14, 14, 12, g_theme.icon);
+          drawIcon(IC_TEMP, 130 + n * 14, 18, 12, g_theme.icon);
           n++;
         }
       }
     }
   }
-  // accent line
-  vgradient(0, 59, UI_W, 3, g_theme.accentDark, g_theme.accent);
-  hline(0, 62, UI_W, g_theme.accentHi);
-  hline(0, 63, UI_W, C(18, 18, 18));
+  // accent line (original: bright red line under the top bar)
+  vgradient(0, TITLE_H, UI_W, 3, g_theme.accentDark, g_theme.accent);
+  hline(0, TITLE_H + 3, UI_W, g_theme.accentHi);
+  hline(0, TITLE_H + 4, UI_W, C(18, 18, 18));
 
-  // ---------------------------------------------------------- middle area (66..308)
+  // ---------------------------------------------------------- middle area (54..312)
   bool naviVisible = s.naviActive && g_cfg.naviEnabled;
   if (s.cruiseActive) {
     drawCruiseMiddle();
@@ -1088,14 +1080,39 @@ static void renderMain(uint32_t now) {
     g_ui.mainParamIdx = modIdx(g_ui.mainParamIdx, n);
     uint8_t p = list[g_ui.mainParamIdx];
     fmtValueUnit(p, val, sizeof(val), unit, sizeof(unit));
-    textC(160, 72, paramName(p, false), F20, g_theme.accentHi);
+
+    // Parameter label: centred, wraps into two lines like the original
+    // Sharan UI when the title is wider than ~140 px.
+    const char *lbl = paramName(p, false);
+    char l1[48] = "", l2[48] = "";
+    if (textW(lbl, F20) > 140) {
+      const char *sp = strrchr(lbl, ' ');
+      // Prefer the first space for 2-word names ("Время в пути" -> "Время" / "в пути").
+      const char *first = strchr(lbl, ' ');
+      if (first && first != lbl) {
+        size_t n1 = (size_t)(first - lbl);
+        if (n1 >= sizeof(l1)) n1 = sizeof(l1) - 1;
+        memcpy(l1, lbl, n1);
+        l1[n1] = 0;
+        snprintf(l2, sizeof(l2), "%s", first + 1);
+        (void)sp;
+      } else snprintf(l1, sizeof(l1), "%s", lbl);
+    } else {
+      snprintf(l1, sizeof(l1), "%s", lbl);
+    }
+    if (l2[0]) {
+      textC(160, 86, l1, F20, g_theme.accentHi);
+      textC(160, 122, l2, F20, g_theme.accentHi);
+    } else {
+      textC(160, 104, l1, F20, g_theme.accentHi);
+    }
 
     bool big = g_cfg.midBigSpeed && p == P_CUR_SPEED;
     const BitmapFont *vf = &F24B;
     if (big || textW(val, F48) <= UI_W - 24) vf = &F48;
     else if (textW(val, F32) <= UI_W - 24) vf = &F32;
     int vh = vf->lineHeight;
-    int vy = 158 - vh / 2;
+    int vy = 218 - (vh + 6) / 2;
     // small appear effect
     if (g_cfg.midEffects && g_ui.mainEffect && now - g_ui.animMs < 180) {
       uint8_t t = (uint8_t)((now - g_ui.animMs) * 255 / 180);
@@ -1108,22 +1125,13 @@ static void renderMain(uint32_t now) {
       textC(160, below, val, *vf, blend565(g_theme.bg, g_theme.text, 55));
       below += vh;
     }
-    if (unit[0]) textC(160, below, unit, F24, g_theme.text);
-
-    // page indicator and arrows
-    if (n > 1) {
-      snprintf(b, sizeof(b), "%u / %u", (unsigned)(g_ui.mainParamIdx + 1), (unsigned)n);
-      textC(160, 286, b, F16, g_theme.dim);
-      drawArrow(14, 165, 16, 2, g_theme.dim);
-      drawArrow(UI_W - 14, 165, 16, 3, g_theme.dim);
-    }
+    if (unit[0]) textC(160, below, unit, F20, g_theme.text);
   }
   if (naviVisible && !g_cfg.naviAuto && !s.cruiseActive) {
-    textR(UI_W - 8, 68, "NAVI", F16, g_theme.ok);
+    textR(UI_W - 8, 56, "NAVI", F16, g_theme.ok);
   }
 
-  // ---------------------------------------------------------- OK area (310..360)
-  hline(0, 310, UI_W, blend565(g_theme.bg, g_theme.line, 55));
+  // ---------------------------------------------------------- OK area (314..362)
   bool blinkOn = !g_cfg.blinkIcons || ((now / 450) % 2 == 0);
   if (g_ui.msgCount > 0) {
     int show = g_ui.msgCount > 4 ? 4 : g_ui.msgCount;
@@ -1151,53 +1159,49 @@ static void renderMain(uint32_t now) {
         drawArrow(22, 328, 10, 0, g_theme.yellow);
         drawArrow(22, 344, 10, 1, g_theme.yellow);
       }
-      int tw = textW(val, F24B);
-      int vx = 160;
-      if (g_cfg.okIcons) {
-        drawIcon(paramIcon(p), 44, 334, 22, g_theme.icon);
-      }
-      textC(vx, 314, val, F24B, g_theme.text);
-      if (unit[0]) {
-        textC(vx, 342, unit, F16, g_theme.dim);
-      } else if (g_cfg.okIcons) {
-        (void)tw;
-      }
+      if (g_cfg.okIcons) drawIcon(paramIcon(p), 40, 334, 22, g_theme.icon);
+      textC(160, 316, val, F20, g_theme.text);
+      if (unit[0]) textC(160, 340, unit, F12, g_theme.dim);
     } else {
-      textC(160, 320, "ОК", F32, g_theme.ok);
+      textC(160, 322, "ОК", F20, g_theme.ok);
     }
   }
 
-  // ---------------------------------------------------------- bottom area (362..428)
-  hline(0, 360, UI_W, blend565(g_theme.bg, g_theme.line, 55));
-  // corner parameters
+  // ---------------------------------------------------------- bottom area (366..480)
+  // Original UI: thin red line separates OK area from the bottom strip.
+  vgradient(0, 364, UI_W, 3, g_theme.accentDark, g_theme.accent);
+  hline(0, 367, UI_W, g_theme.accentHi);
+  hline(0, 368, UI_W, C(18, 18, 18));
+  // corner parameters (value + unit inline, like the original layout)
   static const uint8_t corners[4] = {0, 1, 2, 3};
   for (uint8_t k = 0; k < 4; k++) {
     uint8_t p = P_NONE;
     bool right = false;
-    int y = 362;
+    int y = 371;
     switch (corners[k]) {
-      case 0: p = g_cfg.bottomTL; y = 362; right = false; break;
-      case 1: p = g_cfg.bottomBL; y = 392; right = false; break;
-      case 2: p = g_cfg.bottomTR; y = 362; right = true; break;
-      default: p = g_cfg.bottomBR; y = 392; right = true; break;
+      case 0: p = g_cfg.bottomTL; y = 371; right = false; break;
+      case 1: p = g_cfg.bottomBL; y = 413; right = false; break;
+      case 2: p = g_cfg.bottomTR; y = 371; right = true; break;
+      default: p = g_cfg.bottomBR; y = 413; right = true; break;
     }
     if (p == P_NONE) continue;
     fmtValueUnit(p, val, sizeof(val), unit, sizeof(unit));
-    int maxW = 102;
+    char comb[48];
+    if (unit[0]) snprintf(comb, sizeof(comb), "%s %s", val, unit);
+    else snprintf(comb, sizeof(comb), "%s", val);
+    int maxW = 128;
     if (right) {
-      drawEllipsisR(UI_W - 8, y, maxW, val, F24B, g_theme.text);
-      if (g_cfg.bottomIcons) drawIcon(paramIcon(p), UI_W - 8 - textWClamp(val, F24B, maxW) - 12, y + 12, 14, g_theme.icon);
-      else drawEllipsisR(UI_W - 8, y + 26, maxW, unit[0] ? unit : paramName(p, false), F12, g_theme.dim);
+      drawEllipsisR(UI_W - 8, y, maxW, comb, F20, g_theme.text);
+      if (g_cfg.bottomIcons) drawIcon(paramIcon(p), 108, y + 9, 14, g_theme.icon);
     } else {
-      drawEllipsis(8, y, maxW, val, F24B, g_theme.text);
-      if (g_cfg.bottomIcons) drawIcon(paramIcon(p), 8, y + 38, 12, g_theme.icon);
-      else drawEllipsis(8, y + 26, maxW, unit[0] ? unit : paramName(p, false), F12, g_theme.dim);
+      drawEllipsis(8, y, maxW, comb, F20, g_theme.text);
+      if (g_cfg.bottomIcons) drawIcon(paramIcon(p), 212, y + 9, 14, g_theme.icon);
     }
   }
 
   // center gear selector
   {
-    const int gx = 118, gy = 366, gw = 84, gh = 58;
+    const int gx = 124, gy = 374, gw = 72, gh = 62;
     bool eco = g_cfg.ecoEnabled && s.speed > 20.0f && s.consL100 > 0.0f &&
                s.consL100 <= g_cfg.ecoLimitX10 / 10.0f;
     if (eco) {
@@ -1223,7 +1227,7 @@ static void renderMain(uint32_t now) {
       else snprintf(gear, sizeof(gear), "N");
     }
     if (s.lowRangeFault) gcol = ((now / 300) % 2) ? g_theme.danger : g_theme.text;
-    textC(160, 375, gear, F32, gcol);
+    textC(160, 384, gear, F32, gcol);
     if (sub[0]) textR(gx + gw - 6, gy + gh - 20, sub, F16, g_theme.dim);
     if (s.lowRange || s.lowRangeFault) {
       uint16_t lc = s.lowRangeFault ? (((now / 300) % 2) ? g_theme.danger : g_theme.dim) : g_theme.yellow;
@@ -1242,8 +1246,7 @@ static void renderMain(uint32_t now) {
     }
   }
 
-  // ---------------------------------------------------------- bottom dock
-  drawDock("МЕНЮ", true, true);
+  // Original main screen has no on-screen touch dock.
 }
 
 // ================================================================ overlays rendering
@@ -1837,12 +1840,13 @@ void uiInit() {
   Serial.println("=== " FW_NAME " v" FW_VERSION " ===");
   Serial.println("[UI] 320x480 portrait, touch dock: left=UP, center=RESET, right=DOWN");
   Serial.println("[DBG] serial keys: u/d/r click, U/D/R long, 0 home, i ignition, s scenario, o doors, p pdc, n navi, m warn msg, c critical msg, x save");
+  Serial.println("[CAN] serial keys: k monitor, K bitrate, C status, f last frames, L listen-only, 1/2/3 learn UP/DOWN/RESET, z clear buttons");
 }
 
 void uiLoop() {
   uint32_t now = millis();
-  g_veh.update(now);
   canPoll();
+  g_veh.update(now);
   pollSerial();
   pollTouch(now);
 

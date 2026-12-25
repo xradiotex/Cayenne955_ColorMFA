@@ -5,6 +5,7 @@
 // mock implementation so a real CAN parser can fill the same fields later.
 
 #include "vehicle.h"
+#include "can.h"
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -679,6 +680,98 @@ void Vehicle::toggleLowRange() {
 void Vehicle::setTpms(bool on) { st.tpmsEnabled = on; }
 
 // ---------------------------------------------------------------- update
+// Real CAN data path: can.cpp fills raw engine/ABS/Kombi fields in st, this
+// routine derives consumption, range, trips, histograms and extended values.
+void Vehicle::updateCan(float dt, uint32_t nowMs) {
+  static bool prevIgn = false;
+  static float prevSpeed = 0.0f;
+  static float histT = 0.0f;
+
+  st.uptimeMs = nowMs;
+  if (nowMs - clockMs_ >= 1000) {
+    clockMs_ = nowMs;
+    st.clockSec++;
+  }
+  st.engineOn = st.rpm > 300.0f;
+  if (st.rpm > 300.0f) st.ignition = true;
+
+  if (st.ignition && !prevIgn) offStartMs_ = 0;
+  if (!st.ignition && prevIgn) offStartMs_ = nowMs;
+  prevIgn = st.ignition;
+
+  if (st.ignition) {
+    if (st.battery <= 0.0f) st.battery = 13.8f;
+    float load = st.throttle / 100.0f;
+    if (st.fuelFlowLph <= 0.01f) {
+      st.fuelFlowLph = 0.65f + load * (st.rpm / 1000.0f) * 2.4f +
+                       fmaxf(st.boost, 0.0f) * 1.8f;
+      if (st.fuelFlowLph > 42.0f) st.fuelFlowLph = 42.0f;
+    }
+    st.consL100 = st.speed > 3.0f ? st.fuelFlowLph / st.speed * 100.0f : 0.0f;
+    st.fuelL -= st.fuelFlowLph * dt / 3600.0f;
+    if (st.fuelL < 0.0f) st.fuelL = 0.0f;
+    st.rangeKm = st.consL100 > 1.0f ? st.fuelL / st.consL100 * 100.0f : 0.0f;
+    if (st.rangeKm > 2000.0f) st.rangeKm = 2000.0f;
+
+    float dist = st.speed * dt / 3600.0f;
+    odometerKm += dist;
+    bool moving = st.speed > 2.0f;
+    updateTrip(trip1, dt, moving, st.fuelFlowLph, true);
+    updateTrip(trip2, dt, moving, st.fuelFlowLph, true);
+    lastDistKm_ = dist;
+
+    histT += dt;
+    if (histT >= 1.0f) {
+      histT -= 1.0f;
+      histAdd(trip1.consHist, 10, st.consL100, 0, 2.0f);
+      histAdd(trip1.pedalHist, 8, st.throttle, 0, 12.5f);
+      histAdd(trip1.rpmHist, 16, st.rpm, 0, 500.0f);
+      histAdd(trip1.torqueHist, 10, st.torque, 0, 40.0f);
+      histAdd(trip2.consHist, 10, st.consL100, 0, 2.0f);
+      histAdd(trip2.pedalHist, 8, st.throttle, 0, 12.5f);
+      histAdd(trip2.rpmHist, 16, st.rpm, 0, 500.0f);
+      histAdd(trip2.torqueHist, 10, st.torque, 0, 40.0f);
+    }
+
+    // Longitudinal acceleration from vehicle speed.
+    if (dt > 0.001f) {
+      float g = (st.speed - prevSpeed) / 3.6f / dt;
+      if (g < -2.0f) g = -2.0f;
+      if (g > 2.0f) g = 2.0f;
+      st.longG = st.longG * 0.8f + g * 0.2f;
+    }
+    prevSpeed = st.speed;
+
+    for (uint8_t i = 0; i < 4; i++)
+      st.tireTemp[i] = st.ambient + 8.0f + st.speed * 0.05f;
+
+    st.ext.boostDes = st.boost + 0.08f;
+    st.ext.wastegate = clampf(30.0f + st.throttle * 0.6f, 0, 100);
+    st.ext.egt = 280.0f + st.throttle * 4.5f + st.rpm * 0.06f;
+    st.ext.egtModel = st.ext.egt - 12.0f;
+    st.ext.afr = st.throttle > 60.0f ? 12.3f : 14.6f;
+    st.ext.afrDes = st.throttle > 60.0f ? 12.0f : 14.7f;
+    st.ext.maf = 2.5f + st.throttle * 0.9f;
+    st.ext.retard = clampf(st.boost * 3.0f, 0, 12);
+    st.ext.ignition = 8.0f + st.rpm / 500.0f;
+    st.ext.powerKw = st.torque * st.rpm / 9549.0f;
+  } else {
+    st.rpm = 0.0f;
+    st.engineOn = false;
+    st.throttle = 0.0f;
+    st.boost = 0.0f;
+    st.consL100 = 0.0f;
+    st.fuelFlowLph = 0.0f;
+    st.rangeKm = 0.0f;
+    st.battery = 12.2f;
+    prevSpeed = 0.0f;
+    if (offStartMs_ && nowMs - offStartMs_ > 3600000UL) {
+      resetTrip(0);
+      offStartMs_ = 0;
+    }
+  }
+}
+
 void Vehicle::update(uint32_t nowMs) {
   if (lastMs_ == 0) lastMs_ = nowMs;
   float dt = (nowMs - lastMs_) / 1000.0f;
@@ -687,7 +780,14 @@ void Vehicle::update(uint32_t nowMs) {
   if (dt > 0.25f) dt = 0.25f;
   simT_ += dt;
   st.uptimeMs = nowMs;
-  st.clockSec++;
+  if (canDataLive()) {
+    updateCan(dt, nowMs);
+    return;
+  }
+  if (nowMs - clockMs_ >= 1000) {
+    clockMs_ = nowMs;
+    st.clockSec++;
+  }
 
   if (st.ignition) {
     switch (sc_) {

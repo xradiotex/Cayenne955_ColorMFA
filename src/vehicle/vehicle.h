@@ -175,6 +175,7 @@ class Vehicle {
  private:
   void resetTripData(TripData &t);
   void updateTrip(TripData &t, float dt, bool moving, float fuelFlow, bool countMax);
+  void updateCan(float dt, uint32_t nowMs);
   void runCity(float dt);
   void runLaunch(float dt);
   void runAccel(float dt);
@@ -184,6 +185,7 @@ class Vehicle {
   void setEngineLoad(float rpm, float throttle, float boostTarget, float speed);
 
   uint32_t lastMs_ = 0;
+  uint32_t clockMs_ = 0;
   uint32_t offStartMs_ = 0;
   float simT_ = 0;
   float scenT_ = 0;

@@ -1137,6 +1137,15 @@ void screensUpdate(uint32_t nowMs) {
   const VehicleState &s = g_veh.st;
   if (g_ui.screen == SCR_GAUGES) gaugeUpdate(nowMs);
 
+  if (g_ui.screen == SCR_CANMON) {
+    static uint32_t lastCanMenuMs = 0;
+    if (nowMs - lastCanMenuMs >= 500) {
+      lastCanMenuMs = nowMs;
+      menuBuild(SCR_CANMON);
+      uiDirty();
+    }
+  }
+
   if (g_ui.screen == SCR_ACCEL) {
     if (g_accel.phase == 1) {
       if (!g_accel.started) {

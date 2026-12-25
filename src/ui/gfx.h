@@ -10,12 +10,13 @@
 
 #define UI_W 320
 #define UI_H 480
-#define TITLE_H 66
-#define CONTENT_Y 74
+#define TITLE_H 48
+#define CONTENT_Y 56
+#define LIST_Y 68
 #define DOCK_Y 430
 #define DOCK_H 50
 #define ROW_H 36
-#define VIS_ROWS 9
+#define VIS_ROWS 11
 #define BG_STYLE_COUNT 15  // 0..2 procedural, 3..14 original ColorMFA backgrounds
 
 extern Arduino_Canvas *gfx;

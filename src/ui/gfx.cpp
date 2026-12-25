@@ -342,20 +342,16 @@ void drawBackground(uint8_t style) {
 
 void drawHeader(const char *title, bool backArrow, const char *right) {
   gfx->fillRect(0, 0, UI_W, TITLE_H, C(0, 0, 0));
-  if (backArrow) {
-    gfx->fillTriangle(11, TITLE_H / 2, 22, TITLE_H / 2 - 9, 22, TITLE_H / 2 + 9,
-                      g_theme.dim);
-    gfx->fillTriangle(15, TITLE_H / 2, 24, TITLE_H / 2 - 7, 24, TITLE_H / 2 + 7,
-                      C(0, 0, 0));
-    drawArrow(9, TITLE_H / 2, 14, 2, g_theme.accent);
-  }
+  // Original ColorMFA headers have no back arrow: title is centred and
+  // navigation is done with the stalk RESET/back button.
+  (void)backArrow;
   if (title && *title) {
     int cx = UI_W / 2;
     drawEllipsisC(cx, (TITLE_H - F24B.lineHeight) / 2 + 1, UI_W - 60, title, F24B,
                   g_theme.text);
   }
   if (right && *right) {
-    textR(UI_W - 8, 20, right, F16, g_theme.dim);
+    textR(UI_W - 8, 14, right, F16, g_theme.dim);
   }
   vgradient(0, TITLE_H, UI_W, 3, g_theme.accentDark, g_theme.accent);
   hline(0, TITLE_H + 3, UI_W, g_theme.accentHi);
@@ -363,23 +359,17 @@ void drawHeader(const char *title, bool backArrow, const char *right) {
 }
 
 void drawDock(const char *centerLabel, bool upEnabled, bool downEnabled) {
-  gfx->fillRect(0, DOCK_Y, UI_W, DOCK_H, C(8, 8, 9));
-  hline(0, DOCK_Y, UI_W, g_theme.accentDark);
-  hline(0, DOCK_Y + 1, UI_W, g_theme.accent);
-  vline(76, DOCK_Y + 3, DOCK_H - 3, C(40, 40, 44));
-  vline(244, DOCK_Y + 3, DOCK_H - 3, C(40, 40, 44));
-  gfx->fillRect(76, DOCK_Y + 3, 168, DOCK_H - 3, C(22, 10, 10));
-  uint16_t upC = upEnabled ? g_theme.text : C(70, 70, 70);
-  uint16_t dnC = downEnabled ? g_theme.text : C(70, 70, 70);
-  drawArrow(38, DOCK_Y + 25, 20, 0, upC);
-  drawArrow(282, DOCK_Y + 25, 20, 1, dnC);
-  textC(160, DOCK_Y + 13, centerLabel ? centerLabel : "СБРОС", F16, g_theme.text);
+  // Original ColorMFA Sharan UI has no on-screen touch dock: control comes
+  // from the steering-column stalk buttons over CAN (touch zones remain as an
+  // invisible bench fallback in pollTouch()).
+  (void)centerLabel;
+  (void)upEnabled;
+  (void)downEnabled;
 }
 
 void drawHint(const char *text) {
-  if (!text || !*text) return;
-  gfx->fillRect(0, DOCK_Y - 26, UI_W, 24, blend565(g_theme.bg, C(0, 0, 0), 90));
-  drawEllipsisC(UI_W / 2, DOCK_Y - 23, UI_W - 16, text, F16, g_theme.yellow);
+  // Original UI gives no persistent key hints on screen.
+  (void)text;
 }
 
 void drawScrollbar(int y, int h, int total, int visible, int first) {
