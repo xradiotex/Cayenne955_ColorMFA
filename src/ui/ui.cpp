@@ -2,7 +2,7 @@
 //
 // Controls: three ColorMFA buttons (UP / DOWN / RESET).
 //   * Real hardware: CAN bus (see src/vehicle/can.*, IDs TBD) via uiPostButton().
-//   * Test stand-in: touch dock at the bottom of the 320x480 screen (left = UP,
+//   * Invisible bench fallback: bottom touch zones (left = UP,
 //     center = RESET, right = DOWN) plus direct row tapping in lists.
 //   * Serial debug: u / d / r = click, U / D / R = long press.
 
@@ -455,15 +455,16 @@ static void handleNameEditor(uint8_t btn, uint8_t ev) {
 }
 
 // ---------------------------------------------------------------- overlays input
+#define PROFILE_BACK MAX_PROFILES
+
 static void selectProfileStep(int dir) {
   int n = 0;
-  int order[MAX_PROFILES];
+  int order[MAX_PROFILES + 1];
   for (uint8_t i = 0; i < MAX_PROFILES; i++)
     if (g_cfg.profiles[i].used) order[n++] = i;
-  if (n == 0) { g_ui.profileCursor = 0; return; }
-  int cur = 0;
+  order[n++] = PROFILE_BACK;  // original profile overlay ends with "Назад"
+  int cur = n - 1;
   for (int k = 0; k < n; k++) if (order[k] == g_ui.profileCursor) cur = k;
-  if (cur < 0 || cur >= n) cur = 0;
   cur = (cur + dir + n) % n;
   g_ui.profileCursor = (uint8_t)order[cur];
 }
@@ -471,7 +472,7 @@ static void selectProfileStep(int dir) {
 static void selectProfileInit() {
   for (uint8_t i = 0; i < MAX_PROFILES; i++)
     if (g_cfg.profiles[i].used) { g_ui.profileCursor = i; return; }
-  g_ui.profileCursor = 0;
+  g_ui.profileCursor = PROFILE_BACK;
 }
 
 static void ackPopup() {
@@ -1048,8 +1049,8 @@ static void renderMain(uint32_t now) {
   // ---------------------------------------------------------- top area (0..52)
   bool radioMode = g_cfg.topRadio && s.radioOn;
   if (radioMode) {
-    text(8, 10, s.radioLeft, F16, g_theme.text);
-    textR(UI_W - 8, 10, s.radioRight, F16, g_theme.text);
+    text(10, 17, s.radioLeft, F20, g_theme.text);
+    textR(UI_W - 10, 17, s.radioRight, F20, g_theme.text);
   } else {
     drawTopParam(80, g_cfg.topParam1);
     drawTopParam(240, g_cfg.topParam2);
@@ -1101,31 +1102,46 @@ static void renderMain(uint32_t now) {
       snprintf(l1, sizeof(l1), "%s", lbl);
     }
     if (l2[0]) {
-      textC(160, 86, l1, F20, g_theme.accentHi);
-      textC(160, 122, l2, F20, g_theme.accentHi);
+      textScaledC(160, 94, l1, F20, g_theme.accentHi, 115);
+      textScaledC(160, 132, l2, F20, g_theme.accentHi, 115);
     } else {
-      textC(160, 104, l1, F20, g_theme.accentHi);
+      textScaledC(160, 104, l1, F20, g_theme.accentHi, 115);
     }
 
     bool big = g_cfg.midBigSpeed && p == P_CUR_SPEED;
     const BitmapFont *vf = &F24B;
-    if (big || textW(val, F48) <= UI_W - 24) vf = &F48;
-    else if (textW(val, F32) <= UI_W - 24) vf = &F32;
+    int unitW = unit[0] ? textW(unit, F20) + 8 : 0;
+    bool useF48 = big || textW(val, F48) * 125 / 100 + unitW <= UI_W - 24;
+    if (useF48) vf = &F48;
+    else if (textW(val, F32) + unitW <= UI_W - 24) vf = &F32;
     int vh = vf->lineHeight;
     int vy = 218 - (vh + 6) / 2;
+    int valW = (vf == &F48) ? textW(val, F48) * 125 / 100 : textW(val, *vf);
+    int groupX = 160 - (valW + unitW) / 2;
+    int cxVal = groupX + valW / 2;
+    // Original Sharan main screen renders the big value ~1.25x larger than
+    // the legacy 48px fallback font (matches the 240x360 reference scaled 4/3).
+    auto drawVal = [&](int yy, uint16_t col) {
+      if (vf == &F48) textScaledC(cxVal, yy, val, *vf, col, 125);
+      else textC(cxVal, yy, val, *vf, col);
+    };
     // small appear effect
     if (g_cfg.midEffects && g_ui.mainEffect && now - g_ui.animMs < 180) {
       uint8_t t = (uint8_t)((now - g_ui.animMs) * 255 / 180);
-      textC(160, vy + 6, val, *vf, blend565(g_theme.bg, g_theme.text, t));
+      drawVal(vy + 6, blend565(g_theme.bg, g_theme.text, t));
     } else {
-      textC(160, vy, val, *vf, g_theme.text);
+      drawVal(vy, g_theme.text);
     }
-    int below = vy + vh + 2;
+    // Unit sits inline at the baseline right of the big value ("1.07 bar").
+    int inkBottom = vy + ((vf == &F48) ? 55 : (vf == &F32 ? 29 : 28));
+    if (unit[0]) {
+      text(groupX + valW + 8, inkBottom - F20.lineHeight + 1, unit, F20, g_theme.text);
+    }
+    int scaledH = (vf == &F48) ? (vh * 125 / 100) : vh;
     if (g_cfg.midReflect) {
-      textC(160, below, val, *vf, blend565(g_theme.bg, g_theme.text, 55));
-      below += vh;
+      int below = vy + scaledH + 2;
+      drawVal(below, blend565(g_theme.bg, g_theme.text, 55));
     }
-    if (unit[0]) textC(160, below, unit, F20, g_theme.text);
   }
   if (naviVisible && !g_cfg.naviAuto && !s.cruiseActive) {
     textR(UI_W - 8, 56, "NAVI", F16, g_theme.ok);
@@ -1271,25 +1287,45 @@ static void renderBrightOverlay() {
 }
 
 static void renderProfilesOverlay() {
-  roundFrame(28, 112, 264, 266, 10, g_theme.accent, C(10, 10, 12));
-  textC(160, 122, "ПРОФИЛИ", F20, g_theme.accentHi);
+  // Original profile selector: rounded dark panel with red border, list of
+  // profiles and a final "Назад" entry.
+  int nProf = 0;
+  for (uint8_t i = 0; i < MAX_PROFILES; i++) if (g_cfg.profiles[i].used) nProf++;
+  int rows = nProf + 1;  // + "Назад"
+  int rh = 38;
+  int ph = rows * rh + 22;
+  int py = 56;
+  if (py + ph > 420) py = 420 - ph;
+  if (py < 56) py = 56;
+  // Panel: dark fill, red border, inner dark red outline (original selector).
+  gfx->fillRoundRect(28, py, 264, ph, 6, C(34, 34, 36));
+  gfx->drawRoundRect(28, py, 264, ph, 6, C(158, 28, 30));
+  gfx->drawRoundRect(30, py + 2, 260, ph - 4, 5, C(158, 28, 30));
+  gfx->drawRoundRect(32, py + 4, 256, ph - 8, 4, C(92, 14, 16));
   int n = 0;
   for (uint8_t i = 0; i < MAX_PROFILES; i++) {
     if (!g_cfg.profiles[i].used) continue;
-    int y = 154 + n * 40;
+    int y = py + 11 + n * rh;
     bool sel = i == g_ui.profileCursor;
-    if (sel) vgradient(36, y, 248, 36, g_theme.accentHi, g_theme.accentDark);
-    else if (n & 1) hline(36, y + 35, 248, C(40, 40, 44));
-    if (sel) drawArrow(48, y + 18, 12, 3, g_theme.white);
-    drawEllipsis(64, y + 5, 200, g_cfg.profiles[i].name, F24B, sel ? g_theme.white : g_theme.text);
+    if (sel) {
+      gfx->fillRect(40, y, 240, rh - 2, C(128, 22, 24));
+      hline(40, y, 240, C(176, 44, 44));
+      hline(40, y + rh - 3, 240, C(90, 12, 14));
+    }
+    drawEllipsisC(160, y + 4, 220, g_cfg.profiles[i].name, font_ui,
+                  sel ? g_theme.white : g_theme.text);
     n++;
   }
-  if (n == 0) {
-    textC(160, 210, "Нет сохраненных", F20, g_theme.dim);
-    textC(160, 238, "профилей", F20, g_theme.dim);
+  {
+    int y = py + 11 + n * rh;
+    bool sel = g_ui.profileCursor == PROFILE_BACK;
+    if (sel) {
+      gfx->fillRect(40, y, 240, rh - 2, C(128, 22, 24));
+      hline(40, y, 240, C(176, 44, 44));
+      hline(40, y + rh - 3, 240, C(90, 12, 14));
+    }
+    drawEllipsisC(160, y + 4, 220, "Назад", font_ui, sel ? g_theme.white : g_theme.text);
   }
-  textC(160, 350, "СБРОС - загрузить", F12, g_theme.yellow);
-  textC(160, 364, "удержание СБРОС - выход", F12, g_theme.dim);
 }
 
 static void renderMsgPopup(uint32_t now) {
@@ -1518,25 +1554,56 @@ static void renderOverlay(OverlayId ov, uint32_t now) {
 // ================================================================ dialog / splash
 static void renderDialog() {
   const DialogState &d = g_ui.dialog;
-  drawBackground(g_cfg.bgMenu);
-  drawHeader(d.title, false);
-  drawWrapped(20, 104, UI_W - 40, d.text, F24, g_theme.text, 6, 6);
+  // Original ColorMFA confirmation dialog: the current screen stays visible
+  // behind a dark bordered panel with a two-line question and Да / Нет buttons.
+  if (isMenuScreen(g_ui.screen)) menuRender();
+  else if (g_ui.screen == SCR_MAIN) renderMain(millis());
+  else drawBackground(g_cfg.bgMenu);
+  const int px = 17, py = 55, pw = 286, ph = 158;
+  gfx->fillRect(px, py, pw, ph, C(42, 42, 44));
+  gfx->drawRect(px, py, pw, ph, C(158, 28, 30));
+  gfx->drawRect(px + 1, py + 1, pw - 2, ph - 2, C(158, 28, 30));
+  gfx->drawRect(px + 2, py + 2, pw - 4, ph - 4, C(108, 16, 18));
+
+  // Split question by '\n', centre each line in the original 20x28 UI font.
+  char buf[180];
+  snprintf(buf, sizeof(buf), "%s", d.text);
+  const char *lines[4];
+  int nLines = 0;
+  char *p = buf;
+  while (p && *p && nLines < 4) {
+    lines[nLines++] = p;
+    char *nl = strchr(p, '\n');
+    if (nl) { *nl = 0; p = nl + 1; }
+    else break;
+  }
+  int ty = py + 10;
+  for (int i = 0; i < nLines; i++) {
+    drawEllipsisC(160, ty, pw - 24, lines[i], font_ui, g_theme.white);
+    ty += 32;
+  }
+
   bool two = d.actionYes != 0;
+  int by = py + 104, bh = 36;
   if (two) {
     for (int k = 0; k < 2; k++) {
-      int x = k == 0 ? 22 : 168;
-      int w = 130, y = 326, h = 56;
+      int x = k == 0 ? 80 : 158;
+      int w = k == 0 ? 60 : 100;
       bool sel = (d.choice == k);
-      roundFrame(x, y, w, h, 10, sel ? g_theme.yellow : g_theme.accentDark,
-                 sel ? g_theme.accentDark : g_theme.panel);
-      textC(x + w / 2, y + 14, k == 0 ? "Да" : "Нет", F24B, sel ? g_theme.white : g_theme.dim);
+      if (sel) {
+        gfx->fillRect(x, by, w, bh, C(150, 24, 26));
+        gfx->drawRect(x, by, w, bh, C(196, 56, 56));
+      }
+      textC(x + w / 2, by + (bh - font_ui.lineHeight) / 2,
+            k == 0 ? "Да" : "Нет", font_ui,
+            sel ? g_theme.white : C(224, 64, 64));
     }
   } else {
-    roundFrame(70, 326, 180, 56, 10, g_theme.accent, g_theme.accentDark);
-    textC(160, 340, "OK", F24B, g_theme.white);
+    int x = 110, w = 100;
+    gfx->fillRect(x, by, w, bh, C(150, 24, 26));
+    gfx->drawRect(x, by, w, bh, C(196, 56, 56));
+    textC(160, by + (bh - font_ui.lineHeight) / 2, "OK", font_ui, g_theme.white);
   }
-  drawHint(two ? "ВВЕРХ/ВНИЗ - выбор, СБРОС - подтвердить" : "СБРОС - закрыть");
-  drawDock(two ? (d.choice == 0 ? "ДА" : "НЕТ") : "ОК", true, true);
 }
 
 static void drawNameChar(int x, int y, uint8_t idx) {
@@ -1838,7 +1905,7 @@ void uiInit() {
   if (!g_cfg.splashEnabled) uiSetScreen(SCR_MAIN);
 
   Serial.println("=== " FW_NAME " v" FW_VERSION " ===");
-  Serial.println("[UI] 320x480 portrait, touch dock: left=UP, center=RESET, right=DOWN");
+  Serial.println("[UI] 320x480 portrait, original Sharan layout, CAN stalk buttons (touch fallback: bottom = UP/RESET/DOWN)");
   Serial.println("[DBG] serial keys: u/d/r click, U/D/R long, 0 home, i ignition, s scenario, o doors, p pdc, n navi, m warn msg, c critical msg, x save");
   Serial.println("[CAN] serial keys: k monitor, K bitrate, C status, f last frames, L listen-only, 1/2/3 learn UP/DOWN/RESET, z clear buttons");
 }

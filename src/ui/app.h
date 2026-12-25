@@ -249,6 +249,7 @@ enum PickerKind : uint16_t {
 struct MenuRow {
   char label[52];
   char value[36];
+  char sub[36];
   char hint[72];
   uint8_t kind;
   uint16_t action;

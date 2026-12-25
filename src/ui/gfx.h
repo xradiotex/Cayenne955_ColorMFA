@@ -15,8 +15,8 @@
 #define LIST_Y 68
 #define DOCK_Y 430
 #define DOCK_H 50
-#define ROW_H 36
-#define VIS_ROWS 11
+#define ROW_H 38
+#define VIS_ROWS 10
 #define BG_STYLE_COUNT 15  // 0..2 procedural, 3..14 original ColorMFA backgrounds
 
 extern Arduino_Canvas *gfx;
@@ -26,6 +26,7 @@ static inline uint16_t C(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 extern const BitmapFont font_orig;  // original ColorMFA 24x28 alpha font
+extern const BitmapFont font_ui;    // original ColorMFA 20x28 UI/menu font
 extern const BitmapFont &F12;
 extern const BitmapFont &F16;
 extern const BitmapFont &F20;
@@ -40,6 +41,10 @@ int textWClamp(const char *s, const BitmapFont &f, int maxW);
 void text(int x, int y, const char *s, const BitmapFont &f, uint16_t color);
 void textC(int cx, int y, const char *s, const BitmapFont &f, uint16_t color);
 void textR(int rx, int y, const char *s, const BitmapFont &f, uint16_t color);
+// Scaled text for 1-bit bitmap fonts (nearest-neighbour), scale in percent
+// (e.g. 125 = x1.25). Used for the original large main-screen value.
+void textScaledC(int cx, int y, const char *s, const BitmapFont &f, uint16_t color,
+                 uint16_t scalePct);
 int drawWrapped(int x, int y, int maxW, const char *text, const BitmapFont &f,
                 uint16_t color, int lineGap, int maxLines);
 void drawEllipsis(int x, int y, int maxW, const char *s, const BitmapFont &f,

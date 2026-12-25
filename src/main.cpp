@@ -1,6 +1,6 @@
 // Cayenne955_ColorMFA 1.0.0 - main screen UI replica for Porsche Cayenne 955.
 // Target: JC3248W535C_I_Y (ESP32-S3, AXS15231B QSPI 320x480, 16MB flash, 8MB PSRAM)
-// Input: touch dock (test stand-in) and CAN steering-wheel buttons (scaffold).
+// Input: CAN steering-column stalk buttons (learned); invisible bottom touch zones as bench fallback.
 //
 // See docs/HARDWARE.md and docs/INTERFACE_SPEC.md.
 

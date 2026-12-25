@@ -130,6 +130,47 @@ void textR(int rx, int y, const char *s, const BitmapFont &f, uint16_t color) {
   text(rx - textW(s, f), y, s, f, color);
 }
 
+void textScaledC(int cx, int y, const char *s, const BitmapFont &f, uint16_t color,
+                 uint16_t scalePct) {
+  if (!s || !*s) return;
+  if (f.alpha || scalePct == 100) {
+    textC(cx, y, s, f, color);
+    return;
+  }
+  int total = 0;
+  for (const char *p = s; *p;) {
+    uint32_t cp = nextCodepoint(p);
+    const FontGlyph *g = findGlyph(f, cp);
+    if (g) total += (g->adv * scalePct + 50) / 100;
+  }
+  int x = cx - total / 2;
+  for (const char *p = s; *p;) {
+    uint32_t cp = nextCodepoint(p);
+    const FontGlyph *g = findGlyph(f, cp);
+    if (!g) continue;
+    if (g->w && g->h) {
+      int gx = x + (g->xoff * scalePct) / 100;
+      int gy = y + (g->yoff * scalePct) / 100;
+      const uint8_t *bm = f.bitmap + g->off;
+      // The legacy bitmap fonts store rows byte-aligned (stride = ceil(w/8)).
+      int stride = (g->w + 7) / 8;
+      for (int sy = 0; sy < g->h; sy++) {
+        int dy0 = gy + (sy * scalePct) / 100;
+        int dy1 = gy + ((sy + 1) * scalePct) / 100;
+        if (dy1 <= dy0) dy1 = dy0 + 1;
+        for (int sx = 0; sx < g->w; sx++) {
+          if (!(bm[sy * stride + (sx >> 3)] & (0x80 >> (sx & 7)))) continue;
+          int dx0 = gx + (sx * scalePct) / 100;
+          int dx1 = gx + ((sx + 1) * scalePct) / 100;
+          if (dx1 <= dx0) dx1 = dx0 + 1;
+          gfx->fillRect(dx0, dy0, dx1 - dx0, dy1 - dy0, color);
+        }
+      }
+    }
+    x += (g->adv * scalePct + 50) / 100;
+  }
+}
+
 static int glyphAdv(const BitmapFont &f, uint32_t cp) {
   const FontGlyph *g = findGlyph(f, cp);
   return g ? g->adv : 0;
@@ -347,8 +388,10 @@ void drawHeader(const char *title, bool backArrow, const char *right) {
   (void)backArrow;
   if (title && *title) {
     int cx = UI_W / 2;
-    drawEllipsisC(cx, (TITLE_H - F24B.lineHeight) / 2 + 1, UI_W - 60, title, F24B,
-                  g_theme.text);
+    // Original headers: 20x28 ColorMFA UI font, lower in the 48px title bar
+    // (ink rows ~17..42, red rule at 47..53).
+    drawEllipsisC(cx, (TITLE_H - font_ui.lineHeight) / 2 + 5, UI_W - 60, title,
+                  font_ui, g_theme.text);
   }
   if (right && *right) {
     textR(UI_W - 8, 14, right, F16, g_theme.dim);
@@ -387,44 +430,47 @@ void drawRow(int y, int h, const char *label, const char *value, bool selected,
              uint8_t checkStyle, bool checked, bool enabled, bool editing, uint8_t icon,
              const char *sub) {
   if (selected) {
-    vgradient(0, y, UI_W, h, g_theme.accentHi, g_theme.accentDark);
-    hline(0, y, UI_W, g_theme.accentHi);
-    hline(0, y + h - 1, UI_W, g_theme.accentDark);
+    // Original selected row: flat dark red fill with slightly brighter edges.
+    gfx->fillRect(0, y, UI_W, h, C(128, 22, 24));
+    hline(0, y, UI_W, C(166, 38, 38));
+    hline(0, y + h - 1, UI_W, C(72, 8, 10));
   } else if (((y / h) & 1) == 0) {
     hline(0, y + h - 1, UI_W, blend565(g_theme.bg, C(60, 60, 64), 30));
   }
-  int x = 10;
+  int x = 38;
   uint16_t txt = enabled ? (selected ? g_theme.white : g_theme.text) : g_theme.dim;
   if (checkStyle == 2) {  // radio
-    gfx->drawCircle(x + 9, y + h / 2, 8, selected ? g_theme.white : g_theme.dim);
-    if (checked) gfx->fillCircle(x + 9, y + h / 2, 4, selected ? g_theme.white : g_theme.accent);
-    x += 24;
+    gfx->drawCircle(x - 12, y + h / 2, 8, selected ? g_theme.white : g_theme.dim);
+    if (checked) gfx->fillCircle(x - 12, y + h / 2, 4, selected ? g_theme.white : g_theme.accent);
+    x += 8;
   } else if (checkStyle == 1) {  // checkbox
     if (checked) {
-      gfx->fillRoundRect(x, y + (h - 18) / 2, 18, 18, 3, selected ? g_theme.white : g_theme.accent);
-      drawCheck(x + 2, y + (h - 18) / 2 + 1, 14, selected ? g_theme.accentDark : g_theme.white);
+      gfx->fillRoundRect(12, y + (h - 18) / 2, 18, 18, 3, selected ? g_theme.white : g_theme.accent);
+      drawCheck(14, y + (h - 18) / 2 + 1, 14, selected ? g_theme.accentDark : g_theme.white);
     } else {
-      gfx->drawRoundRect(x, y + (h - 18) / 2, 18, 18, 3, selected ? g_theme.white : g_theme.dim);
+      gfx->drawRoundRect(12, y + (h - 18) / 2, 18, 18, 3, selected ? g_theme.white : g_theme.dim);
     }
-    x += 26;
+    x += 4;
   }
   if (icon) {
-    drawIcon(icon, x + 10, y + h / 2, 18, txt);
-    x += 26;
+    drawIcon(icon, 22, y + h / 2, 20, txt);
+    x = 50;
   }
-  int valueW = value && *value ? textW(value, F20) + 8 : 0;
+  int valueW = value && *value ? textW(value, font_ui) + 8 : 0;
   int maxLabel = UI_W - x - 12 - valueW;
-  drawEllipsis(x, y + (h - F24B.lineHeight) / 2, maxLabel, label, F24B, txt);
   if (sub && *sub) {
-    drawEllipsis(x, y + h - 13, maxLabel, sub, F12, g_theme.dim);
+    drawEllipsis(x, y + 1, maxLabel, label, font_ui, txt);
+    drawEllipsis(x + 2, y + 20, maxLabel, sub, F20, g_theme.dim);
+  } else {
+    drawEllipsis(x, y + (h - font_ui.lineHeight) / 2, maxLabel, label, font_ui, txt);
   }
   if (value && *value) {
     if (editing) {
-      int vw = textW(value, F20) + 10;
-      gfx->fillRect(UI_W - 10 - vw, y + 4, vw, h - 8, g_theme.yellow);
-      textR(UI_W - 15, y + (h - F20.lineHeight) / 2, value, F20, C(0, 0, 0));
+      int vw = textW(value, font_ui) + 10;
+      gfx->fillRect(UI_W - 10 - vw, y + 3, vw, h - 7, g_theme.yellow);
+      textR(UI_W - 15, y + (h - font_ui.lineHeight) / 2, value, font_ui, C(0, 0, 0));
     } else {
-      textR(UI_W - 10, y + (h - F20.lineHeight) / 2, value, F20,
+      textR(UI_W - 10, y + (h - font_ui.lineHeight) / 2, value, font_ui,
             selected ? g_theme.white : g_theme.text);
     }
   }

@@ -1048,25 +1048,33 @@ static void renderFaultDetail() {
 }
 
 // ---------------------------------------------------------------- messages screen
+static void drawBottomBackBar() {
+  // Original ColorMFA sub-screens have a red "Назад" bar at the bottom.
+  gfx->fillRect(0, 414, UI_W, 44, C(118, 20, 22));
+  hline(0, 414, UI_W, C(180, 46, 46));
+  hline(0, 415, UI_W, C(150, 30, 32));
+  hline(0, 457, UI_W, C(70, 8, 10));
+  textC(160, 421, "Назад", font_ui, g_theme.white);
+}
+
 static void renderMessages() {
   drawBackground(g_cfg.bgMenu);
-  drawHeader("Сообщения", true);
+  drawHeader("Сообщения", false);
   if (g_ui.msgCount == 0) {
-    drawIcon(IC_INFO, UI_W / 2, 190, 64, g_theme.ok);
-    textC(UI_W / 2, 250, "OK", F32, g_theme.ok);
-    textC(UI_W / 2, 300, "Нет сообщений", F20, g_theme.text);
+    textC(UI_W / 2, 74, "OK", F48, g_theme.warn);
+    textC(UI_W / 2, 244, "Нет сообщений", F20, g_theme.text);
+    textR(UI_W - 12, 378, "0/0", F20, g_theme.dim);
   } else {
     if (g_ui.msgViewIdx >= g_ui.msgCount) g_ui.msgViewIdx = g_ui.msgCount - 1;
     const Message &m = g_ui.messages[g_ui.msgViewIdx];
     uint16_t col = m.prio >= 2 ? g_theme.danger : (m.prio == 1 ? g_theme.warn : g_theme.text);
-    drawIcon(m.icon, UI_W / 2, 150, 72, col);
-    drawWrapped(22, 220, UI_W - 44, m.text, F24B, col, 6, 6);
+    drawIcon(m.icon, UI_W / 2, 146, 72, col);
+    drawWrapped(22, 216, UI_W - 44, m.text, F24B, col, 6, 5);
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%u/%u", (unsigned)(g_ui.msgViewIdx + 1), (unsigned)g_ui.msgCount);
-    textR(UI_W - 12, 382, cnt, F20, g_theme.dim);
-    text(12, 382, "СБРОС - убрать", F16, g_theme.dim);
+    textR(UI_W - 12, 378, cnt, F20, g_theme.dim);
   }
-  drawDock("СБРОС");
+  drawBottomBackBar();
 }
 
 // ---------------------------------------------------------------- update

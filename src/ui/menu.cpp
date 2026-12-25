@@ -919,6 +919,7 @@ void menuBuild(uint16_t scr) {
       beginMenu(mv, "Меню");
       addSub(mv, "Измерения", SCR_MEAS);
       addSub(mv, "Параметры", SCR_SETTINGS);
+      addSub(mv, "Графика", SCR_GRAPHICS);
       addSub(mv, "Диагностика", SCR_DIAG);
       char b[12];
       snprintf(b, sizeof(b), "%u", (unsigned)g_ui.msgCount);
@@ -951,7 +952,6 @@ void menuBuild(uint16_t scr) {
       addSub(mv, "ЭКО режим", SCR_ECO);
       addSub(mv, "Пункты БК", SCR_MID_ITEMS);
       addSub(mv, "Калибровка", SCR_CALIB);
-      addSub(mv, "Графика", SCR_GRAPHICS);
       addSub(mv, "Режим АКПП", SCR_GEARBOX_MODE);
       addSub(mv, "Перекл. передач", SCR_GEARS);
       addSub(mv, "Навигация", SCR_NAVI_SET);
@@ -1016,16 +1016,20 @@ void menuBuild(uint16_t scr) {
       break;
     case SCR_SERVICE: {
       beginMenu(mv, "Сервис");
+      static const uint8_t kSvcIcons[MAX_SERVICES] = {
+          IC_SERVICE, IC_OIL, IC_GEAR, IC_BRAKE, IC_BELT, IC_FILTER, IC_WARN, IC_CLOCK};
       char b[24];
       for (uint8_t i = 0; i < MAX_SERVICES; i++) {
-        if (!g_cfg.services[i].enabled) continue;
         const ServiceItem &s = g_cfg.services[i];
+        if (!s.enabled && i >= 6) continue;
         snprintf(b, sizeof(b), "%.0f %s", s.remaining, s.byHours ? "ч" : "км");
         MenuRow &r = addBase(mv, RK_ACTION, s.name);
         r.action = ACT_SERVICE_RESET;
         r.arg = i;
-        snprintf(r.value, sizeof(r.value), "%s", b);
-        if (s.remaining <= s.warn) r.icon = IC_WARN;
+        r.icon = i < MAX_SERVICES ? kSvcIcons[i] : IC_SERVICE;
+        r.enabled = s.enabled;
+        snprintf(r.sub, sizeof(r.sub), "%s", b);
+        if (s.enabled && s.remaining <= s.warn) r.value[0] = 0;
       }
       addAction(mv, "Настроить", ACT_PUSH, SCR_SERVICE_EDIT, 0, ">");
       addBack(mv);
@@ -1695,9 +1699,8 @@ void executeAction(uint16_t action, int16_t arg, int16_t arg2) {
       g_ui.dirty = true;
       break;
     case ACT_SERVICE_RESET: {
-      char b[120];
-      snprintf(b, sizeof(b), "Сбросить данные сервиса «%s» к заданному интервалу?",
-               g_cfg.services[arg].name);
+      char b[100];
+      snprintf(b, sizeof(b), "Сбросить\n\"%s\"?", g_cfg.services[arg].name);
       openDialog("Сброс сервиса", b, ACT_SERVICE_RESET_YES, arg);
       break;
     }
@@ -1894,7 +1897,12 @@ static void activateRow() {
   g_ui.dirty = true;
 }
 
+static bool serviceEditHandle(uint8_t btn, uint8_t ev);
+
 bool menuHandle(uint8_t btn, uint8_t ev) {
+  if (g_ui.screen == SCR_SERVICE_EDIT && g_ui.selectedService >= 0) {
+    return serviceEditHandle(btn, ev);
+  }
   MenuView &mv = g_ui.mv;
   if (mv.count == 0) {
     if (btn == BTN_RESET && ev == EV_CLICK) goBack();
@@ -1964,7 +1972,162 @@ void menuSelectIndex(int idx, bool activate) {
   }
 }
 
+// ---------------------------------------------------------------- original service UI
+static void drawRedBackBar(bool active) {
+  uint16_t fill = active ? C(142, 26, 28) : C(118, 18, 20);
+  gfx->fillRect(0, 418, UI_W, 44, fill);
+  hline(0, 418, UI_W, C(184, 48, 48));
+  hline(0, 419, UI_W, C(154, 32, 34));
+  hline(0, 461, UI_W, C(70, 8, 10));
+  textC(160, 424, "Назад", font_ui, g_theme.white);
+}
+
+static void menuRenderService() {
+  MenuView &mv = g_ui.mv;
+  drawBackground(g_cfg.bgMenu);
+  drawHeader(mv.title, false);
+  int nSvc = mv.count >= 2 ? mv.count - 2 : mv.count;
+  const int SVC_VIS = 6;
+  int first = 0;
+  if (nSvc > SVC_VIS) {
+    int c = mv.cursor < nSvc ? mv.cursor : nSvc - 1;
+    first = c - SVC_VIS / 2;
+    if (first < 0) first = 0;
+    if (first > nSvc - SVC_VIS) first = nSvc - SVC_VIS;
+  }
+  for (int k = 0; k < SVC_VIS && first + k < nSvc; k++) {
+    int i = first + k;
+    MenuRow &r = mv.rows[i];
+    int y = 64 + k * 56;
+    bool sel = (i == mv.cursor);
+    if (sel) {
+      gfx->fillRect(0, y, UI_W, 56, C(128, 22, 24));
+      hline(0, y, UI_W, C(166, 38, 38));
+      hline(0, y + 55, UI_W, C(72, 8, 10));
+    }
+    uint16_t txt = r.enabled ? (sel ? g_theme.white : g_theme.text) : g_theme.dim;
+    drawIcon(r.icon, 34, y + 28, 36,
+             r.enabled ? g_theme.icon : blend565(g_theme.bg, g_theme.icon, 40));
+    drawEllipsis(66, y + 2, 238, r.label, font_ui, txt);
+    if (r.sub[0]) {
+      drawEllipsis(84, y + 30, 220, r.sub, F20, sel ? g_theme.white : g_theme.dim);
+    }
+  }
+  if (nSvc > SVC_VIS) drawScrollbar(64, 336, nSvc, SVC_VIS, first);
+  if (mv.count >= 2) {
+    bool selSet = mv.cursor == nSvc;
+    textC(160, 383, mv.rows[nSvc].label, font_ui, selSet ? g_theme.yellow : g_theme.text);
+  }
+  bool selBack = mv.count >= 1 && mv.cursor == mv.count - 1;
+  drawRedBackBar(selBack);
+}
+
+static void menuRenderServiceEdit() {
+  MenuView &mv = g_ui.mv;
+  int16_t idx = g_ui.selectedService;
+  if (idx < 0 || idx >= MAX_SERVICES) return;
+  const ServiceItem &s = g_cfg.services[idx];
+  drawBackground(g_cfg.bgMenu);
+  drawHeader(s.name, false);
+  uint8_t focus = mv.cursor > 4 ? 0 : mv.cursor;
+  bool editing = g_ui.editRow != 0xff;
+  auto fldCol = [&](uint8_t f) -> uint16_t {
+    if (focus == f) return editing ? g_theme.yellow : g_theme.accentHi;
+    return g_theme.text;
+  };
+  int bx = 22, by = 84;
+  gfx->drawRoundRect(bx, by, 20, 20, 3, focus == 0 ? fldCol(0) : g_theme.dim);
+  if (s.enabled) drawCheck(bx + 2, by + 2, 16, focus == 0 ? fldCol(0) : g_theme.accent);
+  text(48, 80, "Включить", font_ui, fldCol(0));
+
+  char b[32];
+  const char *u = s.byHours ? "ч" : "км";
+  text(44, 132, "Интервал:", font_ui, fldCol(1));
+  snprintf(b, sizeof(b), "%.0f %s", s.interval, u);
+  textR(246, 170, b, font_ui, fldCol(1));
+
+  text(44, 214, "След. сервис:", font_ui, fldCol(2));
+  snprintf(b, sizeof(b), "%.0f %s", s.remaining, u);
+  textR(246, 248, b, font_ui, fldCol(2));
+
+  text(44, 292, "Предупр. за:", font_ui, fldCol(3));
+  snprintf(b, sizeof(b), "%.0f %s", s.warn, u);
+  textR(246, 328, b, font_ui, fldCol(3));
+
+  textC(160, 382, "Моточасы", font_ui, fldCol(4));
+  if (editing && focus >= 1 && focus <= 3) {
+    int vy = focus == 1 ? 170 : (focus == 2 ? 248 : 328);
+    drawArrow(92, vy + 18, 12, 0, g_theme.yellow);
+    drawArrow(92, vy + 34, 12, 1, g_theme.yellow);
+  }
+  drawRedBackBar(false);
+}
+
+static bool serviceEditHandle(uint8_t btn, uint8_t ev) {
+  MenuView &mv = g_ui.mv;
+  int16_t idx = g_ui.selectedService;
+  if (idx < 0 || idx >= MAX_SERVICES) return false;
+  if (mv.cursor > 4) mv.cursor = 0;
+  ServiceItem &s = g_cfg.services[idx];
+  bool editing = g_ui.editRow != 0xff;
+  if (editing) {
+    if (btn == BTN_UP || btn == BTN_DOWN) {
+      if (ev == EV_CLICK || ev == EV_REPEAT) {
+        uint16_t fld = mv.cursor == 1 ? FLD_SVC_INTERVAL
+                       : (mv.cursor == 2 ? FLD_SVC_REMAIN : FLD_SVC_WARN);
+        fieldAdjust(fld, idx, btn == BTN_UP ? -1 : +1);
+        markChanged();
+      }
+      return true;
+    }
+    if (btn == BTN_RESET && (ev == EV_CLICK || ev == EV_LONG)) {
+      g_ui.editRow = 0xff;
+      g_ui.dirty = true;
+      return true;
+    }
+    return true;
+  }
+  if (btn == BTN_UP || btn == BTN_DOWN) {
+    if (ev == EV_CLICK || ev == EV_REPEAT) {
+      int dir = btn == BTN_UP ? -1 : +1;
+      mv.cursor = (uint8_t)((mv.cursor + dir + 5) % 5);
+      g_ui.dirty = true;
+    }
+    return true;
+  }
+  if (btn == BTN_RESET) {
+    if (ev == EV_LONG) {
+      g_ui.editRow = 0xff;
+      g_ui.selectedService = -1;
+      mv.cursor = 0;
+      mv.scroll = 0;
+      menuBuild(SCR_SERVICE_EDIT);
+      g_ui.dirty = true;
+      return true;
+    }
+    if (ev == EV_CLICK) {
+      if (mv.cursor == 0) {
+        s.enabled = !s.enabled;
+        markChanged();
+      } else if (mv.cursor >= 1 && mv.cursor <= 3) {
+        g_ui.editRow = mv.cursor;
+        g_ui.dirty = true;
+      } else if (mv.cursor == 4) {
+        s.byHours = !s.byHours;
+        markChanged();
+      }
+    }
+    return true;
+  }
+  return true;
+}
+
 void menuRender() {
+  if (g_ui.screen == SCR_SERVICE) { menuRenderService(); return; }
+  if (g_ui.screen == SCR_SERVICE_EDIT && g_ui.selectedService >= 0) {
+    menuRenderServiceEdit();
+    return;
+  }
   MenuView &mv = g_ui.mv;
   drawBackground(g_cfg.bgMenu);
   drawHeader(mv.title, g_ui.depth > 1);
@@ -1975,7 +2138,7 @@ void menuRender() {
     int y = LIST_Y + (i - mv.scroll) * ROW_H;
     bool sel = (i == mv.cursor);
     bool editing = sel && i == g_ui.editRow && rowEditable(r);
-    drawRow(y, ROW_H, r.label, r.value, sel, r.check, r.checked, r.enabled, editing, r.icon);
+    drawRow(y, ROW_H, r.label, r.value, sel, r.check, r.checked, r.enabled, editing, r.icon, r.sub);
   }
   drawScrollbar(LIST_Y, VIS_ROWS * ROW_H, mv.count, VIS_ROWS, mv.scroll);
 
