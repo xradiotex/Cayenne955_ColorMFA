@@ -1109,21 +1109,18 @@ static void renderMain(uint32_t now) {
     }
 
     bool big = g_cfg.midBigSpeed && p == P_CUR_SPEED;
-    // Original middle value uses 47px alpha font (rec25). Keep fallback only if
-    // a glyph is missing in custom builds.
-    const BitmapFont *vf = &font_big;
+    // NOTE: original rec25 47px font layout is not fully decoded yet; keep
+    // stable legacy F48 for the value to avoid garbled rendering.
+    const BitmapFont *vf = &F48;
     int unitW = unit[0] ? textW(unit, font_ui) + 10 : 0;
-    int valW = textW(val, *vf);
-    if (valW <= 0 || valW + unitW > UI_W - 16) vf = &F48;
-    valW = (vf == &font_big) ? textW(val, *vf) : ((vf == &F48) ? textW(val, F48) * 125 / 100 : textW(val, *vf));
+    int valW = textW(val, *vf) * 125 / 100;
     int vh = vf->lineHeight;
-    int vy = 210 - vh / 2;
+    int vy = 210 - (vh * 125 / 100) / 2;
     if (big) vy -= 4;
     int groupX = 160 - (valW + unitW) / 2;
     int cxVal = groupX + valW / 2;
     auto drawVal = [&](int yy, uint16_t col) {
-      if (vf == &F48) textScaledC(cxVal, yy, val, *vf, col, 125);
-      else textC(cxVal, yy, val, *vf, col);
+      textScaledC(cxVal, yy, val, *vf, col, 125);
     };
     if (g_cfg.midEffects && g_ui.mainEffect && now - g_ui.animMs < 180) {
       uint8_t t = (uint8_t)((now - g_ui.animMs) * 255 / 180);
@@ -1131,15 +1128,13 @@ static void renderMain(uint32_t now) {
     } else {
       drawVal(vy, g_theme.text);
     }
-    int inkBottom = vy + vh;
+    int inkBottom = vy + (vh * 125 / 100);
     if (unit[0]) {
       text(groupX + valW + 10, inkBottom - font_ui.lineHeight + 2, unit, font_ui, g_theme.text);
     }
     if (g_cfg.midReflect) {
-      // Approximate original "Отражение" effect: faded reflection below value.
-      // (True vertical glyph flip needs bitmap-level rendering; this keeps it
-      // subtle and avoids the previous hard duplicate.)
-      int below = vy + vh - 2;
+      // Approximate original "Отражение" effect (subtle faded duplicate).
+      int below = vy + (vh * 125 / 100) - 2;
       drawVal(below + 2, blend565(g_theme.bg, g_theme.text, 36));
       drawVal(below + 10, blend565(g_theme.bg, g_theme.text, 14));
     }
