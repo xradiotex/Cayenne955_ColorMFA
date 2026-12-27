@@ -672,6 +672,8 @@ static void iconAccel(int cx, int cy, int s, uint16_t c) {
 }
 
 // Original ColorMFA icon record for each IconKind (0 = procedural fallback).
+// Mappings are best-effort from original Sharan asset inspection; unresolved
+// kinds intentionally keep procedural fallback.
 static const uint16_t kIconAssetMap[IC_COUNT] = {
     0,    // IC_NONE
     361,  // IC_WARN
@@ -682,13 +684,13 @@ static const uint16_t kIconAssetMap[IC_COUNT] = {
     512,  // IC_BRAKE
     802,  // IC_FILTER
     364,  // IC_FUEL
-    369,  // IC_TEMP
+    535,  // IC_TEMP (coolant/thermometer)
     357,  // IC_BATT
     506,  // IC_BOOST
-    529,  // IC_SPEED
-    537,  // IC_RPM
+    646,  // IC_SPEED
+    529,  // IC_RPM/tach-like
     0,    // IC_TORQUE
-    490,  // IC_DOOR
+    0,    // IC_DOOR (no confirmed original door mask in extracted subset)
     388,  // IC_SEATBELT
     374,  // IC_TPMS
     0,    // IC_NAVI
@@ -701,9 +703,14 @@ static const uint16_t kIconAssetMap[IC_COUNT] = {
     0,    // IC_WINDOW
     398,  // IC_SUSP
     0,    // IC_PDC
-    0,    // IC_CLOCK
-    369,  // IC_THERMO
+    647,  // IC_CLOCK
+    535,  // IC_THERMO
     0,    // IC_ACCEL
+    530,  // IC_HEAT_WHEEL
+    558,  // IC_HEAT_SEAT (candidate 34x32)
+    520,  // IC_HEAT_WIND / heat waves
+    559,  // IC_HEAT_MIRROR (candidate 34x32)
+    490,  // IC_WEBASTO / canister-like (candidate)
 };
 
 static const MaskIcon *findMaskIcon(uint16_t id) {
@@ -713,18 +720,21 @@ static const MaskIcon *findMaskIcon(uint16_t id) {
   return nullptr;
 }
 
-static void drawOriginalIcon(uint16_t id, int cx, int cy, int s, uint16_t color) {
+void drawOriginalIconId(uint16_t id, int cx, int cy, int maxDim, uint16_t color) {
   const MaskIcon *a = findMaskIcon(id);
-  if (!a || s <= 0) return;
-  int dw, dh;
-  if (a->w >= a->h) {
-    dw = s;
-    dh = s * a->h / a->w;
-    if (dh < 1) dh = 1;
-  } else {
-    dh = s;
-    dw = s * a->w / a->h;
-    if (dw < 1) dw = 1;
+  if (!a) return;
+  int dw = a->w;
+  int dh = a->h;
+  if (maxDim > 0) {
+    if (a->w >= a->h) {
+      dw = maxDim;
+      dh = maxDim * a->h / a->w;
+      if (dh < 1) dh = 1;
+    } else {
+      dh = maxDim;
+      dw = maxDim * a->w / a->h;
+      if (dw < 1) dw = 1;
+    }
   }
   int x0 = cx - dw / 2, y0 = cy - dh / 2;
   for (int y = 0; y < dh; y++) {
@@ -737,9 +747,14 @@ static void drawOriginalIcon(uint16_t id, int cx, int cy, int s, uint16_t color)
   }
 }
 
+static void drawOriginalIcon(uint16_t id, int cx, int cy, int s, uint16_t color) {
+  drawOriginalIconId(id, cx, cy, s, color);
+}
+
 void drawIcon(uint8_t kind, int cx, int cy, int s, uint16_t c) {
   if (kind < IC_COUNT && kIconAssetMap[kind]) {
-    drawOriginalIcon(kIconAssetMap[kind], cx, cy, s, c);
+    // s==0 => native pixels. s>0 => scale to max dimension preserving aspect.
+    drawOriginalIconId(kIconAssetMap[kind], cx, cy, s, c);
     return;
   }
   switch (kind) {
@@ -773,6 +788,11 @@ void drawIcon(uint8_t kind, int cx, int cy, int s, uint16_t c) {
     case IC_CLOCK: iconClock(cx, cy, s, c); break;
     case IC_THERMO: iconTemp(cx, cy, s, c); break;
     case IC_ACCEL: iconAccel(cx, cy, s, c); break;
+    case IC_HEAT_WHEEL: iconTemp(cx, cy, s, c); break;
+    case IC_HEAT_SEAT: iconTemp(cx, cy, s, c); break;
+    case IC_HEAT_WIND: iconTemp(cx, cy, s, c); break;
+    case IC_HEAT_MIRROR: iconTemp(cx, cy, s, c); break;
+    case IC_WEBASTO: iconTemp(cx, cy, s, c); break;
     default: break;
   }
 }

@@ -1055,10 +1055,13 @@ static void renderMain(uint32_t now) {
     drawTopParam(80, g_cfg.topParam1);
     drawTopParam(240, g_cfg.topParam2);
     if (g_cfg.topHeater) {
+      // Original top-bar heater/status icons (shown only when radio is off).
+      // Bit mapping follows settings menu order; icon IDs are original assets.
+      static const uint8_t kHeaterIcons[4] = {IC_WEBASTO, IC_HEAT_WHEEL, IC_HEAT_MIRROR, IC_HEAT_WIND};
       int n = 0;
       for (uint8_t i = 0; i < 4; i++) {
         if ((g_cfg.topHeater >> i) & 1) {
-          drawIcon(IC_TEMP, 130 + n * 14, 18, 12, g_theme.icon);
+          drawIcon(kHeaterIcons[i], 130 + n * 30, 24, 0, g_theme.icon);
           n++;
         }
       }
@@ -1082,13 +1085,11 @@ static void renderMain(uint32_t now) {
     uint8_t p = list[g_ui.mainParamIdx];
     fmtValueUnit(p, val, sizeof(val), unit, sizeof(unit));
 
-    // Parameter label: centred, wraps into two lines like the original
-    // Sharan UI when the title is wider than ~140 px.
+    // Parameter label: original main screen uses native font and two-line wrap.
     const char *lbl = paramName(p, false);
     char l1[48] = "", l2[48] = "";
-    if (textW(lbl, F20) > 140) {
-      const char *sp = strrchr(lbl, ' ');
-      // Prefer the first space for 2-word names ("Время в пути" -> "Время" / "в пути").
+    const BitmapFont &labelFont = font_orig;
+    if (textW(lbl, labelFont) > 220) {
       const char *first = strchr(lbl, ' ');
       if (first && first != lbl) {
         size_t n1 = (size_t)(first - lbl);
@@ -1096,51 +1097,51 @@ static void renderMain(uint32_t now) {
         memcpy(l1, lbl, n1);
         l1[n1] = 0;
         snprintf(l2, sizeof(l2), "%s", first + 1);
-        (void)sp;
       } else snprintf(l1, sizeof(l1), "%s", lbl);
     } else {
       snprintf(l1, sizeof(l1), "%s", lbl);
     }
     if (l2[0]) {
-      textScaledC(160, 94, l1, F20, g_theme.accentHi, 115);
-      textScaledC(160, 132, l2, F20, g_theme.accentHi, 115);
+      textC(160, 84, l1, labelFont, g_theme.text);
+      textC(160, 116, l2, labelFont, g_theme.text);
     } else {
-      textScaledC(160, 104, l1, F20, g_theme.accentHi, 115);
+      textC(160, 96, l1, labelFont, g_theme.text);
     }
 
     bool big = g_cfg.midBigSpeed && p == P_CUR_SPEED;
-    const BitmapFont *vf = &F24B;
-    int unitW = unit[0] ? textW(unit, F20) + 8 : 0;
-    bool useF48 = big || textW(val, F48) * 125 / 100 + unitW <= UI_W - 24;
-    if (useF48) vf = &F48;
-    else if (textW(val, F32) + unitW <= UI_W - 24) vf = &F32;
+    // Original middle value uses 47px alpha font (rec25). Keep fallback only if
+    // a glyph is missing in custom builds.
+    const BitmapFont *vf = &font_big;
+    int unitW = unit[0] ? textW(unit, font_ui) + 10 : 0;
+    int valW = textW(val, *vf);
+    if (valW <= 0 || valW + unitW > UI_W - 16) vf = &F48;
+    valW = (vf == &font_big) ? textW(val, *vf) : ((vf == &F48) ? textW(val, F48) * 125 / 100 : textW(val, *vf));
     int vh = vf->lineHeight;
-    int vy = 218 - (vh + 6) / 2;
-    int valW = (vf == &F48) ? textW(val, F48) * 125 / 100 : textW(val, *vf);
+    int vy = 210 - vh / 2;
+    if (big) vy -= 4;
     int groupX = 160 - (valW + unitW) / 2;
     int cxVal = groupX + valW / 2;
-    // Original Sharan main screen renders the big value ~1.25x larger than
-    // the legacy 48px fallback font (matches the 240x360 reference scaled 4/3).
     auto drawVal = [&](int yy, uint16_t col) {
       if (vf == &F48) textScaledC(cxVal, yy, val, *vf, col, 125);
       else textC(cxVal, yy, val, *vf, col);
     };
-    // small appear effect
     if (g_cfg.midEffects && g_ui.mainEffect && now - g_ui.animMs < 180) {
       uint8_t t = (uint8_t)((now - g_ui.animMs) * 255 / 180);
-      drawVal(vy + 6, blend565(g_theme.bg, g_theme.text, t));
+      drawVal(vy + 4, blend565(g_theme.bg, g_theme.text, t));
     } else {
       drawVal(vy, g_theme.text);
     }
-    // Unit sits inline at the baseline right of the big value ("1.07 bar").
-    int inkBottom = vy + ((vf == &F48) ? 55 : (vf == &F32 ? 29 : 28));
+    int inkBottom = vy + vh;
     if (unit[0]) {
-      text(groupX + valW + 8, inkBottom - F20.lineHeight + 1, unit, F20, g_theme.text);
+      text(groupX + valW + 10, inkBottom - font_ui.lineHeight + 2, unit, font_ui, g_theme.text);
     }
-    int scaledH = (vf == &F48) ? (vh * 125 / 100) : vh;
     if (g_cfg.midReflect) {
-      int below = vy + scaledH + 2;
-      drawVal(below, blend565(g_theme.bg, g_theme.text, 55));
+      // Approximate original "Отражение" effect: faded reflection below value.
+      // (True vertical glyph flip needs bitmap-level rendering; this keeps it
+      // subtle and avoids the previous hard duplicate.)
+      int below = vy + vh - 2;
+      drawVal(below + 2, blend565(g_theme.bg, g_theme.text, 36));
+      drawVal(below + 10, blend565(g_theme.bg, g_theme.text, 14));
     }
   }
   if (naviVisible && !g_cfg.naviAuto && !s.cruiseActive) {
@@ -1157,7 +1158,7 @@ static void renderMain(uint32_t now) {
       const Message &m = g_ui.messages[i];
       uint16_t col = m.prio >= 2 ? g_theme.danger : (m.prio == 1 ? g_theme.warn : g_theme.icon);
       if (!blinkOn) col = blend565(g_theme.bg, col, 35);
-      drawIcon(m.icon, x0 + i * spacing, 334, 28, col);
+      drawIcon(m.icon, x0 + i * spacing, 334, 0, col);
     }
     if (g_ui.msgCount > show) {
       snprintf(b, sizeof(b), "+%u", (unsigned)(g_ui.msgCount - show));
@@ -1175,7 +1176,7 @@ static void renderMain(uint32_t now) {
         drawArrow(22, 328, 10, 0, g_theme.yellow);
         drawArrow(22, 344, 10, 1, g_theme.yellow);
       }
-      if (g_cfg.okIcons) drawIcon(paramIcon(p), 40, 334, 22, g_theme.icon);
+      if (g_cfg.okIcons) drawIcon(paramIcon(p), 40, 334, 0, g_theme.icon);
       textC(160, 316, val, F20, g_theme.text);
       if (unit[0]) textC(160, 340, unit, F12, g_theme.dim);
     } else {
@@ -1208,10 +1209,10 @@ static void renderMain(uint32_t now) {
     int maxW = 128;
     if (right) {
       drawEllipsisR(UI_W - 8, y, maxW, comb, F20, g_theme.text);
-      if (g_cfg.bottomIcons) drawIcon(paramIcon(p), 108, y + 9, 14, g_theme.icon);
+      if (g_cfg.bottomIcons) drawIcon(paramIcon(p), 108, y + 10, 0, g_theme.icon);
     } else {
       drawEllipsis(8, y, maxW, comb, F20, g_theme.text);
-      if (g_cfg.bottomIcons) drawIcon(paramIcon(p), 212, y + 9, 14, g_theme.icon);
+      if (g_cfg.bottomIcons) drawIcon(paramIcon(p), 212, y + 10, 0, g_theme.icon);
     }
   }
 

@@ -27,6 +27,7 @@ static inline uint16_t C(uint8_t r, uint8_t g, uint8_t b) {
 
 extern const BitmapFont font_orig;  // original ColorMFA 24x28 alpha font
 extern const BitmapFont font_ui;    // original ColorMFA 20x28 UI/menu font
+extern const BitmapFont font_big;   // original ColorMFA 47px big font
 extern const BitmapFont &F12;
 extern const BitmapFont &F16;
 extern const BitmapFont &F20;
@@ -79,9 +80,13 @@ enum IconKind : uint8_t {
   IC_FILTER, IC_FUEL, IC_TEMP, IC_BATT, IC_BOOST, IC_SPEED, IC_RPM,
   IC_TORQUE, IC_DOOR, IC_SEATBELT, IC_TPMS, IC_NAVI, IC_SERVICE,
   IC_INFO, IC_ENGINE, IC_LOCK, IC_LIGHT, IC_WIPER, IC_WINDOW, IC_SUSP,
-  IC_PDC, IC_CLOCK, IC_THERMO, IC_ACCEL, IC_COUNT
+  IC_PDC, IC_CLOCK, IC_THERMO, IC_ACCEL,
+  IC_HEAT_WHEEL, IC_HEAT_SEAT, IC_HEAT_WIND, IC_HEAT_MIRROR, IC_WEBASTO,
+  IC_COUNT
 };
 void drawIcon(uint8_t kind, int cx, int cy, int size, uint16_t color);
+// Draw original icon record at native size (or scaled to maxDim when maxDim>0).
+void drawOriginalIconId(uint16_t id, int cx, int cy, int maxDim, uint16_t color);
 
 // ---- car / gauges -----------------------------------------------------
 void drawCarTop(int cx, int cy, int w, int h, const DoorState &doors, bool pdc,
