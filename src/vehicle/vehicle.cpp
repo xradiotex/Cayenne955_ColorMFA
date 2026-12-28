@@ -202,15 +202,16 @@ bool Vehicle::getGroupField(uint8_t ecu, uint8_t group, uint8_t field,
     if (group == 1) {
       if (field == 1) setField(out, "Темп. салона", "°C", 22.0f);
       else if (field == 2) setField(out, "Темп. улицы", "°C", s.ambient);
-      else if (field == 3) setField(out, "Вентилятор", "%", 40);
-      else setTextField(out, "Компрессор", "Вкл");
+      else if (field == 3) setField(out, "Вентилятор", "%", (float)s.blowerPct);
+      else setTextField(out, "Компрессор", s.acOn ? "Вкл" : "Выкл");
     } else if (group == 2) {
       if (field == 1) setField(out, "Заданная t", "°C", 22.0f);
       else if (field == 2) setField(out, "Задняя t", "°C", 22.0f);
-      else if (field == 3) setField(out, "Забор", "%", 50);
-      else setTextField(out, "Режим", "AUTO");
+      else if (field == 3) setTextField(out, "Обогрев стекла", s.heatedFrontWindow ? "Вкл" : "Выкл");
+      else setTextField(out, "Обогрев задн.", s.heatedRearWindow ? "Вкл" : "Выкл");
     } else {
-      setField(out, "Поле", "", noisef(simT_ + field, 4));
+      if (field == 1) setTextField(out, "Догреватель", s.auxHeaterRequest ? "Запрос" : "Выкл");
+      else setField(out, "Поле", "", noisef(simT_ + field, 4));
     }
     return true;
   }
@@ -239,9 +240,9 @@ bool Vehicle::getGroupField(uint8_t ecu, uint8_t group, uint8_t field,
   }
   if (ecu == 7) {
     if (field == 1) setField(out, "Угол", "°", s.steering);
-    else if (field == 2) setField(out, "Момент", "Nm", s.steering * 0.08f);
+    else if (field == 2) setField(out, "Усилитель", "%", s.steeringAssistPct);
     else if (field == 3) setField(out, "Скорость", "км/ч", s.speed);
-    else setTextField(out, "Статус", "OK");
+    else setField(out, "Темп. ЭУР", "°C", s.steeringAssistTemp);
     return true;
   }
   // dashboard
@@ -733,12 +734,15 @@ void Vehicle::updateCan(float dt, uint32_t nowMs) {
       histAdd(trip2.torqueHist, 10, st.torque, 0, 40.0f);
     }
 
-    // Longitudinal acceleration from vehicle speed.
+    // Longitudinal acceleration from vehicle speed; lateral acceleration
+    // estimated from steering angle and speed (Bremse_2 carries no G value).
     if (dt > 0.001f) {
       float g = (st.speed - prevSpeed) / 3.6f / dt;
       if (g < -2.0f) g = -2.0f;
       if (g > 2.0f) g = 2.0f;
       st.longG = st.longG * 0.8f + g * 0.2f;
+      float lat = clampf(st.steering * st.speed * 0.00025f, -1.2f, 1.2f);
+      st.lateralG = st.lateralG * 0.9f + lat * 0.1f;
     }
     prevSpeed = st.speed;
 

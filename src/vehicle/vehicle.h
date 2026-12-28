@@ -63,6 +63,15 @@ struct VehicleState {
   bool tpmsEnabled;
   float tirePressure[4];  // bar
   float tireTemp[4];      // C
+  // Extra PQ broadcast signals (VW PQ / Touareg 7L / Cayenne 955 DBC).
+  bool heatedFrontWindow, heatedRearWindow, auxHeaterRequest, acOn;
+  uint8_t blowerPct;
+  bool allradFault, allradWarn, allradLocked;
+  float allradClutchPct;
+  bool autoHold, epb;
+  float steeringAssistPct, steeringAssistTemp;
+  uint8_t targetGear;
+  bool launchControl;
   ExtEngine ext;
   bool radioOn;
   char radioLeft[12];
