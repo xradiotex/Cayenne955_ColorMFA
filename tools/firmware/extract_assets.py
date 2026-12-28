@@ -338,7 +338,7 @@ def make_font_assets(d, rec24, sec=0x29D40, height=28):
         x0, y0, w, h, cw, cell, _ = glyphs[k]
         if w == 0 or h == 0:
             if cp in (0x20, 0x00A0):
-                entries.append((cp, 0, 0, 0, 0, max(4, height // 4), b""))
+                entries.append((cp, 0, 0, 0, 0, cw if cw > 0 else max(4, height // 4), b""))
             continue
         cov = bytearray(w * h)
         p = 0
@@ -354,7 +354,12 @@ def make_font_assets(d, rec24, sec=0x29D40, height=28):
                 packed[i >> 1] |= (v & 15) << 4
             else:
                 packed[i >> 1] |= v & 15
-        adv = max(w + 2, 4)
+        # Advance is the original glyph cell width from the section's width
+        # table. Using ink width here made narrow glyphs (e.g. '1') overlap
+        # the following glyph because xoff is a left bearing inside the cell.
+        adv = cw if cw > 0 else max(x0 + w + 2, 4)
+        if adv < x0 + w:
+            adv = x0 + w
         entries.append((cp, w, h, x0, y0, adv, bytes(packed)))
     entries.sort(key=lambda e: e[0])
     return entries
