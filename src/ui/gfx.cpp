@@ -171,6 +171,101 @@ void textScaledC(int cx, int y, const char *s, const BitmapFont &f, uint16_t col
   }
 }
 
+// Original main-screen "Отражение": vertically mirrored copy of the value,
+// limited to the lower half of the digit height and fading to background.
+void textScaledReflectC(int cx, int y, const char *s, const BitmapFont &f,
+                        uint16_t color, uint16_t scalePct) {
+  if (!s || !*s || scalePct == 0) return;
+  int sc = f.alpha ? 100 : (int)scalePct;
+
+  int total = 0;
+  for (const char *p = s; *p;) {
+    const FontGlyph *g = findGlyph(f, nextCodepoint(p));
+    if (g) total += (g->adv * sc + 50) / 100;
+  }
+  int xStart = cx - total / 2;
+
+  int inkTop = 1000000, inkBottom = -1000000;
+  for (const char *p = s; *p;) {
+    const FontGlyph *g = findGlyph(f, nextCodepoint(p));
+    if (!g || !g->w || !g->h) continue;
+    int gy = y + (g->yoff * sc) / 100;
+    int bottom = gy + (g->h * sc) / 100;
+    if (gy < inkTop) inkTop = gy;
+    if (bottom > inkBottom) inkBottom = bottom;
+  }
+  if (inkBottom <= inkTop) return;
+  int height = (inkBottom - inkTop) / 2;
+  if (height < 1) height = 1;
+  int axis = inkBottom;
+  int reflEnd = axis + height;
+  if (axis >= UI_H) return;
+
+  // Row alpha 18..0 (about 58% at the top, fading out at half height).
+  auto rowAlpha = [&](int yy) -> uint8_t {
+    int offs = yy - axis;
+    if (offs < 0 || offs >= height) return 0;
+    return (uint8_t)(18 * (height - offs) / height);
+  };
+
+  int x = xStart;
+  for (const char *p = s; *p;) {
+    const FontGlyph *g = findGlyph(f, nextCodepoint(p));
+    if (!g) continue;
+    if (g->w && g->h) {
+      int gx = x + (g->xoff * sc) / 100;
+      int gy = y + (g->yoff * sc) / 100;
+      const uint8_t *bm = f.bitmap + g->off;
+      if (f.alpha) {
+        int idx = 0;
+        for (int sy = 0; sy < g->h; sy++) {
+          int dy0 = gy + (sy * sc) / 100;
+          int dy1 = gy + ((sy + 1) * sc) / 100;
+          if (dy1 <= dy0) dy1 = dy0 + 1;
+          int ry0 = 2 * axis - dy1;
+          int ry1 = 2 * axis - dy0;
+          for (int sx = 0; sx < g->w; sx++, idx++) {
+            uint8_t nb = pgm_read_byte(bm + (idx >> 1));
+            uint8_t ga = (idx & 1) ? (uint8_t)(nb >> 4) : (uint8_t)(nb & 15);
+            if (!ga) continue;
+            int dx0 = gx + (sx * sc) / 100;
+            int dx1 = gx + ((sx + 1) * sc) / 100;
+            if (dx1 <= dx0) dx1 = dx0 + 1;
+            for (int yy = ry0; yy < ry1; yy++) {
+              uint8_t ra = rowAlpha(yy);
+              if (!ra) continue;
+              uint8_t a = (uint8_t)(ga * ra / 15);
+              for (int xx = dx0; xx < dx1; xx++) blendPixel(xx, yy, color, a);
+            }
+          }
+        }
+      } else {
+        int stride = (g->w + 7) / 8;
+        for (int sy = 0; sy < g->h; sy++) {
+          int dy0 = gy + (sy * sc) / 100;
+          int dy1 = gy + ((sy + 1) * sc) / 100;
+          if (dy1 <= dy0) dy1 = dy0 + 1;
+          int ry0 = 2 * axis - dy1;
+          int ry1 = 2 * axis - dy0;
+          if (ry1 <= axis || ry0 >= reflEnd) continue;
+          for (int sx = 0; sx < g->w; sx++) {
+            if (!(bm[sy * stride + (sx >> 3)] & (0x80 >> (sx & 7)))) continue;
+            int dx0 = gx + (sx * sc) / 100;
+            int dx1 = gx + ((sx + 1) * sc) / 100;
+            if (dx1 <= dx0) dx1 = dx0 + 1;
+            for (int yy = ry0; yy < ry1; yy++) {
+              uint8_t ra = rowAlpha(yy);
+              if (!ra) continue;
+              for (int xx = dx0; xx < dx1; xx++) blendPixel(xx, yy, color, ra);
+            }
+          }
+        }
+      }
+    }
+    x += (g->adv * sc + 50) / 100;
+  }
+}
+
 static int glyphAdv(const BitmapFont &f, uint32_t cp) {
   const FontGlyph *g = findGlyph(f, cp);
   return g ? g->adv : 0;
@@ -677,15 +772,15 @@ static void iconAccel(int cx, int cy, int s, uint16_t c) {
 static const uint16_t kIconAssetMap[IC_COUNT] = {
     0,    // IC_NONE
     361,  // IC_WARN
-    367,  // IC_OIL
+    502,  // IC_OIL (26x26 oil can)
     798,  // IC_WRENCH
     797,  // IC_GEAR
     795,  // IC_BELT
     512,  // IC_BRAKE
     802,  // IC_FILTER
-    364,  // IC_FUEL
-    535,  // IC_TEMP (coolant/thermometer)
-    357,  // IC_BATT
+    507,  // IC_FUEL (26x26 fuel pump)
+    535,  // IC_TEMP (26x26 coolant/thermometer)
+    487,  // IC_BATT (26x26 battery with +/-)
     506,  // IC_BOOST
     646,  // IC_SPEED
     529,  // IC_RPM/tach-like
@@ -706,11 +801,11 @@ static const uint16_t kIconAssetMap[IC_COUNT] = {
     647,  // IC_CLOCK
     535,  // IC_THERMO
     0,    // IC_ACCEL
-    530,  // IC_HEAT_WHEEL
-    558,  // IC_HEAT_SEAT (candidate 34x32)
+    530,  // IC_HEAT_WHEEL (steering wheel)
+    484,  // IC_HEAT_SEAT (seat with heat waves)
     520,  // IC_HEAT_WIND / heat waves
-    559,  // IC_HEAT_MIRROR (candidate 34x32)
-    490,  // IC_WEBASTO / canister-like (candidate)
+    497,  // IC_HEAT_MIRROR (two mirrors with heat waves)
+    523,  // IC_WEBASTO (car with heat waves)
 };
 
 static const MaskIcon *findMaskIcon(uint16_t id) {

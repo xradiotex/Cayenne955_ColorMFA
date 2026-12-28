@@ -46,6 +46,10 @@ void textR(int rx, int y, const char *s, const BitmapFont &f, uint16_t color);
 // (e.g. 125 = x1.25). Used for the original large main-screen value.
 void textScaledC(int cx, int y, const char *s, const BitmapFont &f, uint16_t color,
                  uint16_t scalePct);
+// Vertically mirrored, fading reflection of scaled text: half a digit tall,
+// starting right below the source text baseline.
+void textScaledReflectC(int cx, int y, const char *s, const BitmapFont &f,
+                        uint16_t color, uint16_t scalePct);
 int drawWrapped(int x, int y, int maxW, const char *text, const BitmapFont &f,
                 uint16_t color, int lineGap, int maxLines);
 void drawEllipsis(int x, int y, int maxW, const char *s, const BitmapFont &f,

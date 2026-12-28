@@ -1133,10 +1133,8 @@ static void renderMain(uint32_t now) {
       text(groupX + valW + 10, inkBottom - font_ui.lineHeight + 2, unit, font_ui, g_theme.text);
     }
     if (g_cfg.midReflect) {
-      // Approximate original "Отражение" effect (subtle faded duplicate).
-      int below = vy + (vh * 125 / 100) - 2;
-      drawVal(below + 2, blend565(g_theme.bg, g_theme.text, 36));
-      drawVal(below + 10, blend565(g_theme.bg, g_theme.text, 14));
+      // Original "Отражение": vertically mirrored lower half of the digits.
+      textScaledReflectC(cxVal, vy, val, *vf, g_theme.text, 125);
     }
   }
   if (naviVisible && !g_cfg.naviAuto && !s.cruiseActive) {
