@@ -112,6 +112,7 @@ void settingsDefaults() {
   g_cfg.midMask = 0x000FFFFEUL;  // all built-in parameters P_CUR_CONSUMP..P_THROTTLE
   g_cfg.midBigSpeed = 1; g_cfg.midEffects = 1; g_cfg.midReflect = 0;
   g_cfg.midTextSize = 3; g_cfg.midDigitSize = 2;  // 24 px label, 125% digits
+  g_cfg.midBars = 1; g_cfg.midBarLen = 180; g_cfg.midBarWidth = 8; g_cfg.midBarColor = 1;
   g_cfg.okMask = (1UL << P_COOLANT) | (1UL << P_INTAKE) | (1UL << P_OIL_TEMP) |
                  (1UL << P_OIL_LEVEL) | (1UL << P_BATTERY) | (1UL << P_TORQUE) |
                  (1UL << P_BOOST) | (1UL << P_RPM);
@@ -265,6 +266,8 @@ static void profileApplyMain(const Profile &p) {
   g_cfg.midMask = p.midMask; g_cfg.midBigSpeed = p.midBigSpeed;
   g_cfg.midEffects = p.midEffects; g_cfg.midReflect = p.midReflect;
   g_cfg.midTextSize = p.midTextSize; g_cfg.midDigitSize = p.midDigitSize;
+  g_cfg.midBars = p.midBars; g_cfg.midBarLen = p.midBarLen;
+  g_cfg.midBarWidth = p.midBarWidth; g_cfg.midBarColor = p.midBarColor;
   g_cfg.okMask = p.okMask; g_cfg.okData = p.okData; g_cfg.okChangeable = p.okChangeable;
   g_cfg.okIcons = p.okIcons; g_cfg.okParam = p.okParam;
   g_cfg.okEffects = p.okEffects; g_cfg.okReflect = p.okReflect;
@@ -310,6 +313,8 @@ void profileSave(uint8_t idx) {
   p.midMask = g_cfg.midMask; p.midBigSpeed = g_cfg.midBigSpeed;
   p.midEffects = g_cfg.midEffects; p.midReflect = g_cfg.midReflect;
   p.midTextSize = g_cfg.midTextSize; p.midDigitSize = g_cfg.midDigitSize;
+  p.midBars = g_cfg.midBars; p.midBarLen = g_cfg.midBarLen;
+  p.midBarWidth = g_cfg.midBarWidth; p.midBarColor = g_cfg.midBarColor;
   p.okMask = g_cfg.okMask; p.okData = g_cfg.okData; p.okChangeable = g_cfg.okChangeable;
   p.okIcons = g_cfg.okIcons; p.okParam = g_cfg.okParam;
   p.okEffects = g_cfg.okEffects; p.okReflect = g_cfg.okReflect;

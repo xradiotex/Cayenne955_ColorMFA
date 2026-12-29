@@ -7,7 +7,7 @@
 #define FW_NAME "Cayenne955_ColorMFA"
 #define FW_VERSION "2.0.0"
 #define FW_MAGIC 0x434D4631UL  // "CMF1"
-#define FW_VER_NUM 202
+#define FW_VER_NUM 203
 
 enum ButtonId : uint8_t { BTN_UP = 0, BTN_DOWN = 1, BTN_RESET = 2, BTN_COUNT = 3 };
 
@@ -82,6 +82,7 @@ struct Profile {
   uint32_t midMask;
   uint8_t midBigSpeed, midEffects, midReflect;
   uint8_t midTextSize, midDigitSize;
+  uint8_t midBars, midBarLen, midBarWidth, midBarColor;
   uint32_t okMask;
   uint8_t okData, okChangeable, okIcons, okParam;
   uint8_t okEffects, okReflect;
@@ -132,6 +133,7 @@ struct Settings {
   uint32_t midMask;
   uint8_t midBigSpeed, midEffects, midReflect;
   uint8_t midTextSize, midDigitSize;
+  uint8_t midBars, midBarLen, midBarWidth, midBarColor;
   uint32_t okMask;
   uint8_t okData, okChangeable, okIcons, okParam;
   uint8_t okEffects, okReflect;

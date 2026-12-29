@@ -188,6 +188,7 @@ enum FieldId : uint16_t {
   FLD_TOP_ICON_SIZE, FLD_TOP_TEXT_SIZE, FLD_TOP_TEXT_COLOR, FLD_TOP_ICON_COLOR,
   FLD_TOP_ICON1, FLD_TOP_ICON2,
   FLD_MID_BIGSPEED, FLD_MID_TEXT_SIZE, FLD_MID_DIGIT_SIZE,
+  FLD_MID_BARS, FLD_MID_BAR_LEN, FLD_MID_BAR_WIDTH, FLD_MID_BAR_COLOR,
   FLD_OK_DATA, FLD_OK_CHANGEABLE, FLD_OK_ICONS, FLD_BOTTOM_ICONS,
   FLD_BOT_ICON_SIZE, FLD_BOT_TEXT_SIZE, FLD_BOT_TEXT_COLOR, FLD_BOT_ICON_COLOR,
   FLD_BOT_ICON_TL, FLD_BOT_ICON_BL, FLD_BOT_ICON_TR, FLD_BOT_ICON_BR,
@@ -528,4 +529,5 @@ bool paramEnabledInMask(uint32_t mask, uint8_t param);
 uint8_t paramListFromMask(uint32_t mask, uint8_t *out, uint8_t maxOut);
 void paramFormatValue(uint8_t param, char *val, size_t vn, char *unit, size_t un);
 float paramNumeric(uint8_t param);
+float paramNormalized(uint8_t param);
 uint8_t paramColor(uint8_t param);

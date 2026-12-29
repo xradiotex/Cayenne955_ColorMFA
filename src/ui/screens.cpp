@@ -354,8 +354,8 @@ void graphReset(bool clearCfg) {
   g_graph.running = false;
 }
 
-static int16_t normToSeries(uint8_t p, float v) {
-  float lo = 0, hi = 100;
+static void paramRange(uint8_t p, float &lo, float &hi) {
+  lo = 0; hi = 100;
   switch (p) {
     case P_CUR_CONSUMP:
     case P_AVG_CONSUMP: lo = 0; hi = 30; break;
@@ -392,10 +392,26 @@ static int16_t normToSeries(uint8_t p, float v) {
       }
       break;
   }
+  if (hi <= lo) hi = lo + 1.0f;
+}
+
+static int16_t normToSeries(uint8_t p, float v) {
+  float lo, hi;
+  paramRange(p, lo, hi);
   float n = (v - lo) / (hi - lo) * 1000.0f;
   if (n < 0) n = 0;
   if (n > 1000) n = 1000;
   return (int16_t)n;
+}
+
+float paramNormalized(uint8_t p) {
+  if (p == P_NONE) return 0;
+  float lo, hi;
+  paramRange(p, lo, hi);
+  float n = (paramNumeric(p) - lo) / (hi - lo);
+  if (n < 0) n = 0;
+  if (n > 1) n = 1;
+  return n;
 }
 
 void graphSample() {

@@ -400,6 +400,29 @@ int drawWrapped(int x, int y, int maxW, const char *s, const BitmapFont &f,
 
 // ------------------------------------------------------------------ primitives
 void hline(int x, int y, int w, uint16_t c) { gfx->drawFastHLine(x, y, w, c); }
+
+// Horizontal line whose alpha fades smoothly to zero at both ends.
+void hlineFade(int x, int y, int w, uint16_t c, int fadeW) {
+  if (w <= 0) return;
+  if (fadeW < 1) fadeW = 1;
+  if (fadeW > w / 2) fadeW = w / 2;
+  for (int i = 0; i < w; i++) {
+    int d = i;
+    int dr = w - 1 - i;
+    int edge = d < dr ? d : dr;
+    int a;
+    if (edge >= fadeW) {
+      a = 31;
+    } else {
+      // smoothstep 0..1, mapped to 5-bit coverage
+      int t = edge * 255 / fadeW;
+      int s = t * t * (3 * 255 - 2 * t) / (255 * 255);
+      a = s * 31 / 255;
+    }
+    blendPixel(x + i, y, c, (uint8_t)a);
+  }
+}
+
 void vline(int x, int y, int h, uint16_t c) { gfx->drawFastVLine(x, y, h, c); }
 
 void vgradient(int x, int y, int w, int h, uint16_t top, uint16_t bottom) {

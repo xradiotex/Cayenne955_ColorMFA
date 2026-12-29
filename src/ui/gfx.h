@@ -62,6 +62,7 @@ void drawEllipsisR(int rx, int y, int maxW, const char *s, const BitmapFont &f,
 // ---- primitives -------------------------------------------------------
 void vgradient(int x, int y, int w, int h, uint16_t top, uint16_t bottom);
 void hline(int x, int y, int w, uint16_t c);
+void hlineFade(int x, int y, int w, uint16_t c, int fadeW);
 void vline(int x, int y, int h, uint16_t c);
 void roundFrame(int x, int y, int w, int h, int r, uint16_t border, uint16_t fill);
 void drawArrow(int x, int y, int size, int dir, uint16_t color);  // dir: 0 up,1 down,2 left,3 right

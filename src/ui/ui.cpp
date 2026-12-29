@@ -1052,6 +1052,49 @@ static void drawTopParamEdge(bool right, int slotW, uint8_t p, uint8_t iconOverr
   }
 }
 
+static int clampBarLen(uint8_t v) {
+  if (v < 40 || v > 240) return 180;
+  return v;
+}
+
+static int clampBarWidth(uint8_t v) {
+  if (v < 3 || v > 24) return 8;
+  return v;
+}
+
+// Vertical progress bar at the left/right edge of the middle area.
+// It reflects the normalized value of the corresponding top-line parameter.
+static void drawMidProgressBar(bool right, uint8_t p, int len, int width, uint16_t color) {
+  if (p == P_NONE) return;
+  float frac = paramNormalized(p);
+  int y0 = 184 - len / 2;
+  if (y0 + len > 310) y0 = 310 - len;
+  if (y0 < 56) y0 = 56;
+  int x = right ? (UI_W - 8 - width) : 8;
+  uint16_t track = scale565(color, 28);
+  uint16_t edge = scale565(color, 65);
+  gfx->fillRect(x, y0, width, len, track);
+  int maxFill = len - 2;
+  int fillH = (int)(frac * maxFill + 0.5f);
+  if (frac > 0.0f && fillH < 1) fillH = 1;
+  if (fillH > maxFill) fillH = maxFill;
+  if (fillH > 0) gfx->fillRect(x + 1, y0 + 1 + (maxFill - fillH), width - 2, fillH, color);
+  gfx->drawRect(x, y0, width, len, edge);
+}
+
+// Red divider under the top line: shortened on both sides and fading out
+// smoothly toward the ends.
+static void drawTopSeparator() {
+  const int inset = 30;  // ~5 mm on the 320x480 panel
+  const int w = UI_W - inset * 2;
+  const int fadeW = 64;
+  hlineFade(inset, TITLE_H, w, g_theme.accentDark, fadeW);
+  hlineFade(inset, TITLE_H + 1, w, blend565(g_theme.accentDark, g_theme.accent, 128), fadeW);
+  hlineFade(inset, TITLE_H + 2, w, g_theme.accent, fadeW);
+  hlineFade(inset, TITLE_H + 3, w, g_theme.accentHi, fadeW);
+  hlineFade(inset, TITLE_H + 4, w, C(18, 18, 18), fadeW);
+}
+
 static void drawCruiseMiddle() {
   const VehicleState &s = g_veh.st;
   char b[32];
@@ -1088,6 +1131,9 @@ static void renderMain(uint32_t now) {
 
   // ---------------------------------------------------------- top area (0..52)
   bool radioMode = g_cfg.topRadio && s.radioOn;
+  int barW = clampBarWidth(g_cfg.midBarWidth);
+  bool showTopBars = g_cfg.midBars != 0 && !radioMode &&
+                     (g_cfg.topParam1 != P_NONE || g_cfg.topParam2 != P_NONE);
   if (radioMode) {
     uint16_t rcol = areaColor(g_cfg.topTextColor);
     text(8, 13, s.radioLeft, F20, rcol);
@@ -1117,10 +1163,8 @@ static void renderMain(uint32_t now) {
       }
     }
   }
-  // accent line (original: bright red line under the top bar)
-  vgradient(0, TITLE_H, UI_W, 3, g_theme.accentDark, g_theme.accent);
-  hline(0, TITLE_H + 3, UI_W, g_theme.accentHi);
-  hline(0, TITLE_H + 4, UI_W, C(18, 18, 18));
+  // accent line (original: bright red line under the top bar), shortened and faded
+  drawTopSeparator();
 
   // ---------------------------------------------------------- middle area (54..312)
   bool naviVisible = s.naviActive && g_cfg.naviEnabled;
@@ -1139,7 +1183,7 @@ static void renderMain(uint32_t now) {
     const char *lbl = paramName(p, false);
     char l1[48] = "", l2[48] = "";
     const BitmapFont &labelFont = *fontBySize(g_cfg.midTextSize);
-    const int maxLabelW = UI_W - 28;
+    const int maxLabelW = UI_W - 28 - (showTopBars ? barW * 2 : 0);
     if (textW(lbl, labelFont) > maxLabelW) {
       const char *first = strchr(lbl, ' ');
       if (first && first != lbl) {
@@ -1193,8 +1237,14 @@ static void renderMain(uint32_t now) {
       textScaledReflectC(cxVal, vy, val, *vf, g_theme.text, (uint16_t)scalePct);
     }
   }
+  if (showTopBars) {
+    int len = clampBarLen(g_cfg.midBarLen);
+    uint16_t bcol = areaColor(g_cfg.midBarColor);
+    drawMidProgressBar(false, g_cfg.topParam1, len, barW, bcol);
+    drawMidProgressBar(true, g_cfg.topParam2, len, barW, bcol);
+  }
   if (naviVisible && !g_cfg.naviAuto && !s.cruiseActive) {
-    textR(UI_W - 8, 56, "NAVI", F16, g_theme.ok);
+    textR(UI_W - 8 - (showTopBars ? barW + 4 : 0), 56, "NAVI", F16, g_theme.ok);
   }
 
   // ---------------------------------------------------------- OK area (314..362)

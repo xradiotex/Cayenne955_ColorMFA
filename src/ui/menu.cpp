@@ -191,6 +191,10 @@ void fieldFormat(uint16_t fld, int16_t arg, int16_t arg2, char *buf, size_t n) {
     case FLD_MID_DIGIT_SIZE:
       snprintf(buf, n, "%s", kDigitScaleNames[g_cfg.midDigitSize < 5 ? g_cfg.midDigitSize : 2]);
       break;
+    case FLD_MID_BARS: snprintf(buf, n, "%s", _yn(g_cfg.midBars)); break;
+    case FLD_MID_BAR_LEN: snprintf(buf, n, "%u px", (unsigned)g_cfg.midBarLen); break;
+    case FLD_MID_BAR_WIDTH: snprintf(buf, n, "%u px", (unsigned)g_cfg.midBarWidth); break;
+    case FLD_MID_BAR_COLOR: snprintf(buf, n, "%s", paletteName(g_cfg.midBarColor)); break;
     case FLD_MID_BIGSPEED: snprintf(buf, n, "%s", _yn(g_cfg.midBigSpeed)); break;
     case FLD_OK_DATA: snprintf(buf, n, "%s", _yn(g_cfg.okData)); break;
     case FLD_OK_CHANGEABLE: snprintf(buf, n, "%s", _yn(g_cfg.okChangeable)); break;
@@ -496,6 +500,7 @@ bool fieldChecked(uint16_t fld, int16_t arg, int16_t arg2) {
     case FLD_TOPICONS: return g_cfg.topIcons != 0;
     case FLD_TOPHEATER: return g_cfg.topHeater != 0;
     case FLD_MID_BIGSPEED: return g_cfg.midBigSpeed != 0;
+    case FLD_MID_BARS: return g_cfg.midBars != 0;
     case FLD_MID_EFFECT: return g_cfg.midEffects != 0;
     case FLD_MID_REFLECT: return g_cfg.midReflect != 0;
     case FLD_OK_DATA: return g_cfg.okData != 0;
@@ -621,6 +626,7 @@ void fieldSet(uint16_t fld, int16_t arg, int16_t arg2) {
     case FLD_TOPICONS: g_cfg.topIcons = !g_cfg.topIcons; break;
     case FLD_TOPHEATER: g_cfg.topHeater = g_cfg.topHeater ? 0 : 1; break;
     case FLD_MID_BIGSPEED: g_cfg.midBigSpeed = !g_cfg.midBigSpeed; break;
+    case FLD_MID_BARS: g_cfg.midBars = !g_cfg.midBars; break;
     case FLD_MID_EFFECT: g_cfg.midEffects = !g_cfg.midEffects; break;
     case FLD_MID_REFLECT: g_cfg.midReflect = !g_cfg.midReflect; break;
     case FLD_OK_DATA: g_cfg.okData = !g_cfg.okData; break;
@@ -712,6 +718,11 @@ void fieldAdjust(uint16_t fld, int16_t arg, int8_t dir) {
     case FLD_SPEED_CORR: g_cfg.speedCorr = adjInt(g_cfg.speedCorr, 80, 120, 1, d); break;
     case FLD_CRUISE_CORR: g_cfg.cruiseCorr = adjInt(g_cfg.cruiseCorr, 80, 120, 1, d); break;
     case FLD_CONS_COEFF: g_cfg.consCoeffX1000 = adjInt(g_cfg.consCoeffX1000, 500, 1500, 10, d); break;
+    case FLD_MID_BAR_LEN: g_cfg.midBarLen = adjInt(g_cfg.midBarLen, 40, 240, 10, d); break;
+    case FLD_MID_BAR_WIDTH: g_cfg.midBarWidth = adjInt(g_cfg.midBarWidth, 3, 24, 1, d); break;
+    case FLD_MID_BAR_COLOR:
+      g_cfg.midBarColor = (uint8_t)((g_cfg.midBarColor + (d > 0 ? 1 : COLOR_PALETTE_COUNT - 1)) % COLOR_PALETTE_COUNT);
+      break;
     case FLD_GEAR_UP: g_cfg.gearUpRpm = adjInt(g_cfg.gearUpRpm, 1500, 7000, 100, d); break;
     case FLD_GEAR_DOWN: g_cfg.gearDownRpm = adjInt(g_cfg.gearDownRpm, 800, 5000, 100, d); break;
     case FLD_GEAR_CRIT: g_cfg.gearCritRpm = adjInt(g_cfg.gearCritRpm, 2000, 8000, 100, d); break;
@@ -1290,6 +1301,10 @@ void menuBuild(uint16_t scr) {
       addSub(mv, "Эффекты", SCR_MID_EFFECTS);
       addPicker(mv, "Размер текста", PK_TEXT_SIZE, 2, FLD_MID_TEXT_SIZE, 0);
       addPicker(mv, "Размер цифр", PK_DIGIT_SIZE, 0, FLD_MID_DIGIT_SIZE, 0);
+      addToggle(mv, "Прогресс-бары", FLD_MID_BARS);
+      addValue(mv, "Длина баров", FLD_MID_BAR_LEN);
+      addValue(mv, "Ширина баров", FLD_MID_BAR_WIDTH);
+      addPicker(mv, "Цвет баров", PK_AREA_COLOR, 4, FLD_MID_BAR_COLOR, 0);
       addToggle(mv, "Большая скорость", FLD_MID_BIGSPEED);
       addToggle(mv, "Отражение", FLD_MID_REFLECT);
       addBack(mv);
@@ -2297,6 +2312,7 @@ static void pickerTitle(const PickerCtx &p, char *out, size_t n) {
       if (p.arg == 1) t = "Цвет иконок (верх)";
       else if (p.arg == 2) t = "Цвет текста (низ)";
       else if (p.arg == 3) t = "Цвет иконок (низ)";
+      else if (p.arg == 4) t = "Цвет прогресс-баров";
       snprintf(out, n, "%s", t);
       break;
     }
@@ -2554,6 +2570,7 @@ void pickerBuild() {
       if (p.arg == 1) cur = g_cfg.topIconColor;
       else if (p.arg == 2) cur = g_cfg.bottomTextColor;
       else if (p.arg == 3) cur = g_cfg.bottomIconColor;
+      else if (p.arg == 4) cur = g_cfg.midBarColor;
       for (uint8_t i = 0; i < COLOR_PALETTE_COUNT; i++)
         pickerAdd(mv, paletteName(i), cur == i, radio);
       break;
@@ -2731,6 +2748,7 @@ static void pickerApply(int idx) {
         else if (p.arg == 1) g_cfg.topIconColor = idx;
         else if (p.arg == 2) g_cfg.bottomTextColor = idx;
         else if (p.arg == 3) g_cfg.bottomIconColor = idx;
+        else if (p.arg == 4) g_cfg.midBarColor = idx;
       }
       break;
     default:
