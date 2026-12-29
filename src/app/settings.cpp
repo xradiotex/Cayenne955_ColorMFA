@@ -104,8 +104,10 @@ void settingsDefaults() {
   g_cfg.colorPreset = 0;
   g_cfg.customFont = 0; g_cfg.customIcon = 0; g_cfg.customAccent = 1; g_cfg.customBg = 10;
   g_cfg.bgMain = 3; g_cfg.bgMenu = 10;  // original VW blue / Radar backgrounds
-  g_cfg.topRadio = 1; g_cfg.topIcons = 0; g_cfg.topHeater = 0;
+  g_cfg.topRadio = 0; g_cfg.topIcons = 1; g_cfg.topHeater = 0;
   g_cfg.topParam1 = P_COOLANT; g_cfg.topParam2 = P_BOOST;
+  g_cfg.topIconSize = 28; g_cfg.topTextSize = 2;
+  g_cfg.topTextColor = 0; g_cfg.topIconColor = 0;
   g_cfg.midMask = 0x000FFFFEUL;  // all built-in parameters P_CUR_CONSUMP..P_THROTTLE
   g_cfg.midBigSpeed = 1; g_cfg.midEffects = 1; g_cfg.midReflect = 0;
   g_cfg.okMask = (1UL << P_COOLANT) | (1UL << P_INTAKE) | (1UL << P_OIL_TEMP) |
@@ -113,9 +115,11 @@ void settingsDefaults() {
                  (1UL << P_BOOST) | (1UL << P_RPM);
   g_cfg.okData = 0; g_cfg.okChangeable = 1; g_cfg.okIcons = 1; g_cfg.okParam = P_BATTERY;
   g_cfg.okEffects = 1; g_cfg.okReflect = 0;
-  g_cfg.bottomIcons = 0;
+  g_cfg.bottomIcons = 1;
   g_cfg.bottomTL = P_COOLANT; g_cfg.bottomBL = P_BATTERY;
   g_cfg.bottomTR = P_AMBIENT; g_cfg.bottomBR = P_BOOST;
+  g_cfg.bottomIconSize = 28; g_cfg.bottomTextSize = 2;
+  g_cfg.bottomTextColor = 0; g_cfg.bottomIconColor = 0;
   g_cfg.hotkey[BTN_UP] = HK_BRIGHTNESS;
   g_cfg.hotkey[BTN_DOWN] = HK_PROFILES;
   g_cfg.hotkey[BTN_RESET] = HK_NAVI;
@@ -251,6 +255,8 @@ static void profileApplyColors(const Profile &p) {
 static void profileApplyMain(const Profile &p) {
   g_cfg.topRadio = p.topRadio; g_cfg.topIcons = p.topIcons; g_cfg.topHeater = p.topHeater;
   g_cfg.topParam1 = p.topParam[0]; g_cfg.topParam2 = p.topParam[1];
+  g_cfg.topIconSize = p.topIconSize; g_cfg.topTextSize = p.topTextSize;
+  g_cfg.topTextColor = p.topTextColor; g_cfg.topIconColor = p.topIconColor;
   g_cfg.midMask = p.midMask; g_cfg.midBigSpeed = p.midBigSpeed;
   g_cfg.midEffects = p.midEffects; g_cfg.midReflect = p.midReflect;
   g_cfg.okMask = p.okMask; g_cfg.okData = p.okData; g_cfg.okChangeable = p.okChangeable;
@@ -259,6 +265,8 @@ static void profileApplyMain(const Profile &p) {
   g_cfg.bottomIcons = p.bottomIcons;
   g_cfg.bottomTL = p.bottomTL; g_cfg.bottomBL = p.bottomBL;
   g_cfg.bottomTR = p.bottomTR; g_cfg.bottomBR = p.bottomBR;
+  g_cfg.bottomIconSize = p.bottomIconSize; g_cfg.bottomTextSize = p.bottomTextSize;
+  g_cfg.bottomTextColor = p.bottomTextColor; g_cfg.bottomIconColor = p.bottomIconColor;
   memcpy(g_cfg.hotkey, p.hotkey, sizeof(g_cfg.hotkey));
   g_cfg.carStyle = p.carStyle;
 }
@@ -288,6 +296,8 @@ void profileSave(uint8_t idx) {
   p.bgMain = g_cfg.bgMain; p.bgMenu = g_cfg.bgMenu;
   p.topRadio = g_cfg.topRadio; p.topIcons = g_cfg.topIcons; p.topHeater = g_cfg.topHeater;
   p.topParam[0] = g_cfg.topParam1; p.topParam[1] = g_cfg.topParam2;
+  p.topIconSize = g_cfg.topIconSize; p.topTextSize = g_cfg.topTextSize;
+  p.topTextColor = g_cfg.topTextColor; p.topIconColor = g_cfg.topIconColor;
   p.midMask = g_cfg.midMask; p.midBigSpeed = g_cfg.midBigSpeed;
   p.midEffects = g_cfg.midEffects; p.midReflect = g_cfg.midReflect;
   p.okMask = g_cfg.okMask; p.okData = g_cfg.okData; p.okChangeable = g_cfg.okChangeable;
@@ -296,6 +306,8 @@ void profileSave(uint8_t idx) {
   p.bottomIcons = g_cfg.bottomIcons;
   p.bottomTL = g_cfg.bottomTL; p.bottomBL = g_cfg.bottomBL;
   p.bottomTR = g_cfg.bottomTR; p.bottomBR = g_cfg.bottomBR;
+  p.bottomIconSize = g_cfg.bottomIconSize; p.bottomTextSize = g_cfg.bottomTextSize;
+  p.bottomTextColor = g_cfg.bottomTextColor; p.bottomIconColor = g_cfg.bottomIconColor;
   memcpy(p.hotkey, g_cfg.hotkey, sizeof(p.hotkey));
   p.carStyle = g_cfg.carStyle;
   p.brightnessMode = g_cfg.brightnessMode;

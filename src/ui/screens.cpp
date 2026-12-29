@@ -1054,7 +1054,7 @@ static void drawBottomBackBar() {
   hline(0, 414, UI_W, C(180, 46, 46));
   hline(0, 415, UI_W, C(150, 30, 32));
   hline(0, 457, UI_W, C(70, 8, 10));
-  textC(160, 421, "Назад", font_ui, g_theme.white);
+  textC(160, 421, "Назад", F20, g_theme.white);
 }
 
 static void renderMessages() {

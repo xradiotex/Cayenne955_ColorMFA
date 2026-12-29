@@ -7,7 +7,7 @@
 #define FW_NAME "Cayenne955_ColorMFA"
 #define FW_VERSION "2.0.0"
 #define FW_MAGIC 0x434D4631UL  // "CMF1"
-#define FW_VER_NUM 200
+#define FW_VER_NUM 201
 
 enum ButtonId : uint8_t { BTN_UP = 0, BTN_DOWN = 1, BTN_RESET = 2, BTN_COUNT = 3 };
 
@@ -77,12 +77,14 @@ struct Profile {
   uint8_t bgMain, bgMenu;
   // main screen
   uint8_t topRadio, topIcons, topHeater, topParam[2];
+  uint8_t topIconSize, topTextSize, topTextColor, topIconColor;
   uint32_t midMask;
   uint8_t midBigSpeed, midEffects, midReflect;
   uint32_t okMask;
   uint8_t okData, okChangeable, okIcons, okParam;
   uint8_t okEffects, okReflect;
   uint8_t bottomIcons, bottomTL, bottomBL, bottomTR, bottomBR;
+  uint8_t bottomIconSize, bottomTextSize, bottomTextColor, bottomIconColor;
   uint8_t hotkey[3];
   uint8_t carStyle;
   // brightness
@@ -122,12 +124,14 @@ struct Settings {
   uint8_t customFont, customIcon, customAccent, customBg;
   uint8_t bgMain, bgMenu;
   uint8_t topRadio, topIcons, topHeater, topParam1, topParam2;
+  uint8_t topIconSize, topTextSize, topTextColor, topIconColor;
   uint32_t midMask;
   uint8_t midBigSpeed, midEffects, midReflect;
   uint32_t okMask;
   uint8_t okData, okChangeable, okIcons, okParam;
   uint8_t okEffects, okReflect;
   uint8_t bottomIcons, bottomTL, bottomBL, bottomTR, bottomBR;
+  uint8_t bottomIconSize, bottomTextSize, bottomTextColor, bottomIconColor;
   uint8_t hotkey[3];
   uint8_t splashEnabled, splashStyle;
   uint8_t poweroffMode, poweroffStyle;

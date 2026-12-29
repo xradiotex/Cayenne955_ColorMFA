@@ -13,8 +13,9 @@ const BitmapFont &F12 = font12;
 const BitmapFont &F16 = font16;
 const BitmapFont &F20 = font20;
 // 2.0.0: main 24px font is the original extracted ColorMFA alpha font.
-const BitmapFont &F24 = font_orig;
-const BitmapFont &F24B = font_orig;
+// Compact proportional fonts for menus and main-screen labels/text.
+const BitmapFont &F24 = font24;
+const BitmapFont &F24B = font24b;
 const BitmapFont &F32 = font32;
 const BitmapFont &F48 = font48;
 
@@ -485,8 +486,8 @@ void drawHeader(const char *title, bool backArrow, const char *right) {
     int cx = UI_W / 2;
     // Original headers: 20x28 ColorMFA UI font, lower in the 48px title bar
     // (ink rows ~17..42, red rule at 47..53).
-    drawEllipsisC(cx, (TITLE_H - font_ui.lineHeight) / 2 + 5, UI_W - 60, title,
-                  font_ui, g_theme.text);
+    drawEllipsisC(cx, (TITLE_H - F20.lineHeight) / 2 + 5, UI_W - 60, title,
+                  F20, g_theme.text);
   }
   if (right && *right) {
     textR(UI_W - 8, 14, right, F16, g_theme.dim);
@@ -551,21 +552,21 @@ void drawRow(int y, int h, const char *label, const char *value, bool selected,
     drawIcon(icon, 22, y + h / 2, 20, txt);
     x = 50;
   }
-  int valueW = value && *value ? textW(value, font_ui) + 8 : 0;
+  int valueW = value && *value ? textW(value, F20) + 8 : 0;
   int maxLabel = UI_W - x - 12 - valueW;
   if (sub && *sub) {
-    drawEllipsis(x, y + 1, maxLabel, label, font_ui, txt);
+    drawEllipsis(x, y + 1, maxLabel, label, F20, txt);
     drawEllipsis(x + 2, y + 20, maxLabel, sub, F20, g_theme.dim);
   } else {
-    drawEllipsis(x, y + (h - font_ui.lineHeight) / 2, maxLabel, label, font_ui, txt);
+    drawEllipsis(x, y + (h - F20.lineHeight) / 2, maxLabel, label, F20, txt);
   }
   if (value && *value) {
     if (editing) {
-      int vw = textW(value, font_ui) + 10;
+      int vw = textW(value, F20) + 10;
       gfx->fillRect(UI_W - 10 - vw, y + 3, vw, h - 7, g_theme.yellow);
-      textR(UI_W - 15, y + (h - font_ui.lineHeight) / 2, value, font_ui, C(0, 0, 0));
+      textR(UI_W - 15, y + (h - F20.lineHeight) / 2, value, F20, C(0, 0, 0));
     } else {
-      textR(UI_W - 10, y + (h - font_ui.lineHeight) / 2, value, font_ui,
+      textR(UI_W - 10, y + (h - F20.lineHeight) / 2, value, F20,
             selected ? g_theme.white : g_theme.text);
     }
   }

@@ -42,6 +42,8 @@ static const char *kBoostNames[8] = {"Датчик 2.5 bar", "Датчик 3.0 b
 static const char *kSpeedSrcNames[2] = {"Спидометр", "ABS / ESP"};
 static const char *kAutoGearNames[3] = {"PRNDS", "PRN1234", "PRNDS + 1234"};
 static const char *kHeaterNames[4] = {"Руль", "Водитель", "Пассажир", "Задн. стекло"};
+static const uint8_t kIconSizeValues[8] = {16, 20, 24, 26, 28, 32, 36, 40};
+static const char *kTextSizeNames[5] = {"12 px", "16 px", "20 px", "24 px", "32 px"};
 static const char *kWaitingNames[4] = {"Темп. ОЖ", "Темп. масла", "Давление наддува",
                                        "Напряжение"};
 static const char *kCanmonNames[8] = {"Двигатель", "АКПП", "ABS", "Климат",
@@ -166,11 +168,31 @@ void fieldFormat(uint16_t fld, int16_t arg, int16_t arg2, char *buf, size_t n) {
     case FLD_TOPRADIO: snprintf(buf, n, "%s", _yn(g_cfg.topRadio)); break;
     case FLD_TOPICONS: snprintf(buf, n, "%s", _yn(g_cfg.topIcons)); break;
     case FLD_TOPHEATER: snprintf(buf, n, "%s", _yn(g_cfg.topHeater)); break;
+    case FLD_TOP_ICON_SIZE: snprintf(buf, n, "%u px", (unsigned)g_cfg.topIconSize); break;
+    case FLD_TOP_TEXT_SIZE:
+      snprintf(buf, n, "%s", kTextSizeNames[g_cfg.topTextSize < 5 ? g_cfg.topTextSize : 2]);
+      break;
+    case FLD_TOP_TEXT_COLOR:
+      snprintf(buf, n, "%s", paletteName(g_cfg.topTextColor));
+      break;
+    case FLD_TOP_ICON_COLOR:
+      snprintf(buf, n, "%s", paletteName(g_cfg.topIconColor));
+      break;
     case FLD_MID_BIGSPEED: snprintf(buf, n, "%s", _yn(g_cfg.midBigSpeed)); break;
     case FLD_OK_DATA: snprintf(buf, n, "%s", _yn(g_cfg.okData)); break;
     case FLD_OK_CHANGEABLE: snprintf(buf, n, "%s", _yn(g_cfg.okChangeable)); break;
     case FLD_OK_ICONS: snprintf(buf, n, "%s", _yn(g_cfg.okIcons)); break;
     case FLD_BOTTOM_ICONS: snprintf(buf, n, "%s", _yn(g_cfg.bottomIcons)); break;
+    case FLD_BOT_ICON_SIZE: snprintf(buf, n, "%u px", (unsigned)g_cfg.bottomIconSize); break;
+    case FLD_BOT_TEXT_SIZE:
+      snprintf(buf, n, "%s", kTextSizeNames[g_cfg.bottomTextSize < 5 ? g_cfg.bottomTextSize : 2]);
+      break;
+    case FLD_BOT_TEXT_COLOR:
+      snprintf(buf, n, "%s", paletteName(g_cfg.bottomTextColor));
+      break;
+    case FLD_BOT_ICON_COLOR:
+      snprintf(buf, n, "%s", paletteName(g_cfg.bottomIconColor));
+      break;
     case FLD_SPLASH_EN: snprintf(buf, n, "%s", _yn(g_cfg.splashEnabled)); break;
     case FLD_BRIGHT_MODE: snprintf(buf, n, "%s", g_cfg.brightnessMode ? "Авто" : "Ручной"); break;
     case FLD_BRIGHT_MANUAL:
@@ -1222,7 +1244,11 @@ void menuBuild(uint16_t scr) {
       addToggle(mv, "Данные магнитолы", FLD_TOPRADIO);
       addPicker(mv, "Параметр 1", PK_TOPPARAM, 0, FLD_TOPPARAM, 0);
       addPicker(mv, "Параметр 2", PK_TOPPARAM, 1, FLD_TOPPARAM, 1);
-      addToggle(mv, "Иконки состояния", FLD_TOPICONS);
+      addToggle(mv, "Иконки параметров", FLD_TOPICONS);
+      addPicker(mv, "Размер иконок", PK_ICON_SIZE, 0, FLD_TOP_ICON_SIZE, 0);
+      addPicker(mv, "Цвет иконок", PK_AREA_COLOR, 1, FLD_TOP_ICON_COLOR, 0);
+      addPicker(mv, "Размер текста", PK_TEXT_SIZE, 0, FLD_TOP_TEXT_SIZE, 0);
+      addPicker(mv, "Цвет текста", PK_AREA_COLOR, 0, FLD_TOP_TEXT_COLOR, 0);
       addSub(mv, "Подогревы", SCR_TOP_HEATERS);
       addBack(mv);
       break;
@@ -1282,6 +1308,10 @@ void menuBuild(uint16_t scr) {
       addPicker(mv, "Справа сверху", PK_BOTPARAM, 2, FLD_BOTPARAM, 2);
       addPicker(mv, "Справа снизу", PK_BOTPARAM, 3, FLD_BOTPARAM, 3);
       addToggle(mv, "Иконки", FLD_BOTTOM_ICONS);
+      addPicker(mv, "Размер иконок", PK_ICON_SIZE, 1, FLD_BOT_ICON_SIZE, 0);
+      addPicker(mv, "Цвет иконок", PK_AREA_COLOR, 3, FLD_BOT_ICON_COLOR, 0);
+      addPicker(mv, "Шрифт", PK_TEXT_SIZE, 1, FLD_BOT_TEXT_SIZE, 0);
+      addPicker(mv, "Цвет текста", PK_AREA_COLOR, 2, FLD_BOT_TEXT_COLOR, 0);
       addPicker(mv, "Вид машины", PK_CAR, 0, FLD_CAR_STYLE, 0);
       addBack(mv);
       break;
@@ -1979,7 +2009,7 @@ static void drawRedBackBar(bool active) {
   hline(0, 418, UI_W, C(184, 48, 48));
   hline(0, 419, UI_W, C(154, 32, 34));
   hline(0, 461, UI_W, C(70, 8, 10));
-  textC(160, 424, "Назад", font_ui, g_theme.white);
+  textC(160, 424, "Назад", F20, g_theme.white);
 }
 
 static void menuRenderService() {
@@ -2008,7 +2038,7 @@ static void menuRenderService() {
     uint16_t txt = r.enabled ? (sel ? g_theme.white : g_theme.text) : g_theme.dim;
     drawIcon(r.icon, 34, y + 28, 36,
              r.enabled ? g_theme.icon : blend565(g_theme.bg, g_theme.icon, 40));
-    drawEllipsis(66, y + 2, 238, r.label, font_ui, txt);
+    drawEllipsis(66, y + 2, 238, r.label, F20, txt);
     if (r.sub[0]) {
       drawEllipsis(84, y + 30, 220, r.sub, F20, sel ? g_theme.white : g_theme.dim);
     }
@@ -2016,7 +2046,7 @@ static void menuRenderService() {
   if (nSvc > SVC_VIS) drawScrollbar(64, 336, nSvc, SVC_VIS, first);
   if (mv.count >= 2) {
     bool selSet = mv.cursor == nSvc;
-    textC(160, 383, mv.rows[nSvc].label, font_ui, selSet ? g_theme.yellow : g_theme.text);
+    textC(160, 383, mv.rows[nSvc].label, F20, selSet ? g_theme.yellow : g_theme.text);
   }
   bool selBack = mv.count >= 1 && mv.cursor == mv.count - 1;
   drawRedBackBar(selBack);
@@ -2038,23 +2068,23 @@ static void menuRenderServiceEdit() {
   int bx = 22, by = 84;
   gfx->drawRoundRect(bx, by, 20, 20, 3, focus == 0 ? fldCol(0) : g_theme.dim);
   if (s.enabled) drawCheck(bx + 2, by + 2, 16, focus == 0 ? fldCol(0) : g_theme.accent);
-  text(48, 80, "Включить", font_ui, fldCol(0));
+  text(48, 80, "Включить", F20, fldCol(0));
 
   char b[32];
   const char *u = s.byHours ? "ч" : "км";
-  text(44, 132, "Интервал:", font_ui, fldCol(1));
+  text(44, 132, "Интервал:", F20, fldCol(1));
   snprintf(b, sizeof(b), "%.0f %s", s.interval, u);
-  textR(246, 170, b, font_ui, fldCol(1));
+  textR(246, 170, b, F20, fldCol(1));
 
-  text(44, 214, "След. сервис:", font_ui, fldCol(2));
+  text(44, 214, "След. сервис:", F20, fldCol(2));
   snprintf(b, sizeof(b), "%.0f %s", s.remaining, u);
-  textR(246, 248, b, font_ui, fldCol(2));
+  textR(246, 248, b, F20, fldCol(2));
 
-  text(44, 292, "Предупр. за:", font_ui, fldCol(3));
+  text(44, 292, "Предупр. за:", F20, fldCol(3));
   snprintf(b, sizeof(b), "%.0f %s", s.warn, u);
-  textR(246, 328, b, font_ui, fldCol(3));
+  textR(246, 328, b, F20, fldCol(3));
 
-  textC(160, 382, "Моточасы", font_ui, fldCol(4));
+  textC(160, 382, "Моточасы", F20, fldCol(4));
   if (editing && focus >= 1 && focus <= 3) {
     int vy = focus == 1 ? 170 : (focus == 2 ? 248 : 328);
     drawArrow(92, vy + 18, 12, 0, g_theme.yellow);
@@ -2214,6 +2244,20 @@ static void pickerTitle(const PickerCtx &p, char *out, size_t n) {
     case PK_OBD_FIELD: snprintf(out, n, "Поле параметра OBD"); break;
     case PK_OBD_TEXT: snprintf(out, n, "Название параметра"); break;
     case PK_OBD_ICON: snprintf(out, n, "Иконка параметра"); break;
+    case PK_ICON_SIZE:
+      snprintf(out, n, p.arg == 0 ? "Размер иконок (верх)" : "Размер иконок (низ)");
+      break;
+    case PK_TEXT_SIZE:
+      snprintf(out, n, p.arg == 0 ? "Размер текста (верх)" : "Шрифт (низ)");
+      break;
+    case PK_AREA_COLOR: {
+      const char *t = "Цвет текста (верх)";
+      if (p.arg == 1) t = "Цвет иконок (верх)";
+      else if (p.arg == 2) t = "Цвет текста (низ)";
+      else if (p.arg == 3) t = "Цвет иконок (низ)";
+      snprintf(out, n, "%s", t);
+      break;
+    }
     default: snprintf(out, n, "Выбор"); break;
   }
 }
@@ -2426,6 +2470,30 @@ void pickerBuild() {
         pickerAdd(mv, Vehicle::obdIconName(i), g_cfg.obd[idx].iconIdx == i, radio);
       break;
     }
+    case PK_ICON_SIZE: {
+      uint8_t cur = p.arg == 0 ? g_cfg.topIconSize : g_cfg.bottomIconSize;
+      for (uint8_t i = 0; i < 8; i++) {
+        char b[16];
+        snprintf(b, sizeof(b), "%u px", (unsigned)kIconSizeValues[i]);
+        pickerAdd(mv, b, cur == kIconSizeValues[i], radio);
+      }
+      break;
+    }
+    case PK_TEXT_SIZE: {
+      uint8_t cur = p.arg == 0 ? g_cfg.topTextSize : g_cfg.bottomTextSize;
+      for (uint8_t i = 0; i < 5; i++)
+        pickerAdd(mv, kTextSizeNames[i], cur == i, radio);
+      break;
+    }
+    case PK_AREA_COLOR: {
+      uint8_t cur = g_cfg.topTextColor;
+      if (p.arg == 1) cur = g_cfg.topIconColor;
+      else if (p.arg == 2) cur = g_cfg.bottomTextColor;
+      else if (p.arg == 3) cur = g_cfg.bottomIconColor;
+      for (uint8_t i = 0; i < COLOR_PALETTE_COUNT; i++)
+        pickerAdd(mv, paletteName(i), cur == i, radio);
+      break;
+    }
     default:
       break;
   }
@@ -2564,6 +2632,25 @@ static void pickerApply(int idx) {
     case PK_OBD_ICON:
       if (idx < Vehicle::obdIconCount())
         g_cfg.obd[constrain(p.arg, 0, OBD_PARAMS - 1)].iconIdx = idx;
+      break;
+    case PK_ICON_SIZE:
+      if (idx < 8) {
+        uint8_t v = kIconSizeValues[idx];
+        if (p.arg == 0) g_cfg.topIconSize = v; else g_cfg.bottomIconSize = v;
+      }
+      break;
+    case PK_TEXT_SIZE:
+      if (idx < 5) {
+        if (p.arg == 0) g_cfg.topTextSize = idx; else g_cfg.bottomTextSize = idx;
+      }
+      break;
+    case PK_AREA_COLOR:
+      if (idx < COLOR_PALETTE_COUNT) {
+        if (p.arg == 0) g_cfg.topTextColor = idx;
+        else if (p.arg == 1) g_cfg.topIconColor = idx;
+        else if (p.arg == 2) g_cfg.bottomTextColor = idx;
+        else if (p.arg == 3) g_cfg.bottomIconColor = idx;
+      }
       break;
     default:
       persistent = false;
