@@ -44,6 +44,7 @@ static const char *kAutoGearNames[3] = {"PRNDS", "PRN1234", "PRNDS + 1234"};
 static const char *kHeaterNames[4] = {"Руль", "Водитель", "Пассажир", "Задн. стекло"};
 static const uint8_t kIconSizeValues[8] = {16, 20, 24, 26, 28, 32, 36, 40};
 static const char *kTextSizeNames[5] = {"12 px", "16 px", "20 px", "24 px", "32 px"};
+static const char *kDigitScaleNames[5] = {"75 %", "100 %", "125 %", "150 %", "175 %"};
 static const char *kWaitingNames[4] = {"Темп. ОЖ", "Темп. масла", "Давление наддува",
                                        "Напряжение"};
 static const char *kCanmonNames[8] = {"Двигатель", "АКПП", "ABS", "Климат",
@@ -178,6 +179,18 @@ void fieldFormat(uint16_t fld, int16_t arg, int16_t arg2, char *buf, size_t n) {
     case FLD_TOP_ICON_COLOR:
       snprintf(buf, n, "%s", paletteName(g_cfg.topIconColor));
       break;
+    case FLD_TOP_ICON1:
+      snprintf(buf, n, "%s", g_cfg.topIcon1 ? iconKindName(g_cfg.topIcon1) : "Авто");
+      break;
+    case FLD_TOP_ICON2:
+      snprintf(buf, n, "%s", g_cfg.topIcon2 ? iconKindName(g_cfg.topIcon2) : "Авто");
+      break;
+    case FLD_MID_TEXT_SIZE:
+      snprintf(buf, n, "%s", kTextSizeNames[g_cfg.midTextSize < 5 ? g_cfg.midTextSize : 3]);
+      break;
+    case FLD_MID_DIGIT_SIZE:
+      snprintf(buf, n, "%s", kDigitScaleNames[g_cfg.midDigitSize < 5 ? g_cfg.midDigitSize : 2]);
+      break;
     case FLD_MID_BIGSPEED: snprintf(buf, n, "%s", _yn(g_cfg.midBigSpeed)); break;
     case FLD_OK_DATA: snprintf(buf, n, "%s", _yn(g_cfg.okData)); break;
     case FLD_OK_CHANGEABLE: snprintf(buf, n, "%s", _yn(g_cfg.okChangeable)); break;
@@ -192,6 +205,18 @@ void fieldFormat(uint16_t fld, int16_t arg, int16_t arg2, char *buf, size_t n) {
       break;
     case FLD_BOT_ICON_COLOR:
       snprintf(buf, n, "%s", paletteName(g_cfg.bottomIconColor));
+      break;
+    case FLD_BOT_ICON_TL:
+      snprintf(buf, n, "%s", g_cfg.bottomIconTL ? iconKindName(g_cfg.bottomIconTL) : "Авто");
+      break;
+    case FLD_BOT_ICON_BL:
+      snprintf(buf, n, "%s", g_cfg.bottomIconBL ? iconKindName(g_cfg.bottomIconBL) : "Авто");
+      break;
+    case FLD_BOT_ICON_TR:
+      snprintf(buf, n, "%s", g_cfg.bottomIconTR ? iconKindName(g_cfg.bottomIconTR) : "Авто");
+      break;
+    case FLD_BOT_ICON_BR:
+      snprintf(buf, n, "%s", g_cfg.bottomIconBR ? iconKindName(g_cfg.bottomIconBR) : "Авто");
       break;
     case FLD_SPLASH_EN: snprintf(buf, n, "%s", _yn(g_cfg.splashEnabled)); break;
     case FLD_BRIGHT_MODE: snprintf(buf, n, "%s", g_cfg.brightnessMode ? "Авто" : "Ручной"); break;
@@ -1243,7 +1268,9 @@ void menuBuild(uint16_t scr) {
       beginMenu(mv, "Верхняя строка");
       addToggle(mv, "Данные магнитолы", FLD_TOPRADIO);
       addPicker(mv, "Параметр 1", PK_TOPPARAM, 0, FLD_TOPPARAM, 0);
+      addPicker(mv, "Значок 1", PK_ICON_SELECT, 0, FLD_TOP_ICON1, 0);
       addPicker(mv, "Параметр 2", PK_TOPPARAM, 1, FLD_TOPPARAM, 1);
+      addPicker(mv, "Значок 2", PK_ICON_SELECT, 1, FLD_TOP_ICON2, 0);
       addToggle(mv, "Иконки параметров", FLD_TOPICONS);
       addPicker(mv, "Размер иконок", PK_ICON_SIZE, 0, FLD_TOP_ICON_SIZE, 0);
       addPicker(mv, "Цвет иконок", PK_AREA_COLOR, 1, FLD_TOP_ICON_COLOR, 0);
@@ -1261,6 +1288,8 @@ void menuBuild(uint16_t scr) {
       beginMenu(mv, "Средняя область");
       addSub(mv, "Пункты БК", SCR_MID_ITEMS);
       addSub(mv, "Эффекты", SCR_MID_EFFECTS);
+      addPicker(mv, "Размер текста", PK_TEXT_SIZE, 2, FLD_MID_TEXT_SIZE, 0);
+      addPicker(mv, "Размер цифр", PK_DIGIT_SIZE, 0, FLD_MID_DIGIT_SIZE, 0);
       addToggle(mv, "Большая скорость", FLD_MID_BIGSPEED);
       addToggle(mv, "Отражение", FLD_MID_REFLECT);
       addBack(mv);
@@ -1304,9 +1333,13 @@ void menuBuild(uint16_t scr) {
     case SCR_BOTTOM_ITEMS:
       beginMenu(mv, "Нижняя область");
       addPicker(mv, "Слева сверху", PK_BOTPARAM, 0, FLD_BOTPARAM, 0);
+      addPicker(mv, "Значок слева сверху", PK_ICON_SELECT, 2, FLD_BOT_ICON_TL, 0);
       addPicker(mv, "Слева снизу", PK_BOTPARAM, 1, FLD_BOTPARAM, 1);
+      addPicker(mv, "Значок слева снизу", PK_ICON_SELECT, 3, FLD_BOT_ICON_BL, 0);
       addPicker(mv, "Справа сверху", PK_BOTPARAM, 2, FLD_BOTPARAM, 2);
+      addPicker(mv, "Значок справа сверху", PK_ICON_SELECT, 4, FLD_BOT_ICON_TR, 0);
       addPicker(mv, "Справа снизу", PK_BOTPARAM, 3, FLD_BOTPARAM, 3);
+      addPicker(mv, "Значок справа снизу", PK_ICON_SELECT, 5, FLD_BOT_ICON_BR, 0);
       addToggle(mv, "Иконки", FLD_BOTTOM_ICONS);
       addPicker(mv, "Размер иконок", PK_ICON_SIZE, 1, FLD_BOT_ICON_SIZE, 0);
       addPicker(mv, "Цвет иконок", PK_AREA_COLOR, 3, FLD_BOT_ICON_COLOR, 0);
@@ -2248,7 +2281,16 @@ static void pickerTitle(const PickerCtx &p, char *out, size_t n) {
       snprintf(out, n, p.arg == 0 ? "Размер иконок (верх)" : "Размер иконок (низ)");
       break;
     case PK_TEXT_SIZE:
-      snprintf(out, n, p.arg == 0 ? "Размер текста (верх)" : "Шрифт (низ)");
+      snprintf(out, n, p.arg == 0 ? "Размер текста (верх)" :
+                    (p.arg == 1 ? "Шрифт (низ)" : "Размер текста (центр)"));
+      break;
+    case PK_DIGIT_SIZE: snprintf(out, n, "Размер цифр (центр)"); break;
+    case PK_ICON_SELECT:
+      snprintf(out, n, p.arg == 0 ? "Значок: верх слева" :
+                    p.arg == 1 ? "Значок: верх справа" :
+                    p.arg == 2 ? "Значок: низ слева сверху" :
+                    p.arg == 3 ? "Значок: низ слева снизу" :
+                    p.arg == 4 ? "Значок: низ справа сверху" : "Значок: низ справа снизу");
       break;
     case PK_AREA_COLOR: {
       const char *t = "Цвет текста (верх)";
@@ -2480,9 +2522,31 @@ void pickerBuild() {
       break;
     }
     case PK_TEXT_SIZE: {
-      uint8_t cur = p.arg == 0 ? g_cfg.topTextSize : g_cfg.bottomTextSize;
+      uint8_t cur = p.arg == 0 ? g_cfg.topTextSize
+                  : p.arg == 1 ? g_cfg.bottomTextSize : g_cfg.midTextSize;
       for (uint8_t i = 0; i < 5; i++)
         pickerAdd(mv, kTextSizeNames[i], cur == i, radio);
+      break;
+    }
+    case PK_DIGIT_SIZE: {
+      uint8_t cur = g_cfg.midDigitSize < 5 ? g_cfg.midDigitSize : 2;
+      for (uint8_t i = 0; i < 5; i++)
+        pickerAdd(mv, kDigitScaleNames[i], cur == i, radio);
+      break;
+    }
+    case PK_ICON_SELECT: {
+      uint8_t cur = 0;
+      switch (p.arg) {
+        case 0: cur = g_cfg.topIcon1; break;
+        case 1: cur = g_cfg.topIcon2; break;
+        case 2: cur = g_cfg.bottomIconTL; break;
+        case 3: cur = g_cfg.bottomIconBL; break;
+        case 4: cur = g_cfg.bottomIconTR; break;
+        default: cur = g_cfg.bottomIconBR; break;
+      }
+      pickerAdd(mv, "Авто (по параметру)", cur == 0, radio);
+      for (uint8_t i = 1; i < IC_COUNT; i++)
+        pickerAdd(mv, iconKindName(i), cur == i, radio);
       break;
     }
     case PK_AREA_COLOR: {
@@ -2641,7 +2705,24 @@ static void pickerApply(int idx) {
       break;
     case PK_TEXT_SIZE:
       if (idx < 5) {
-        if (p.arg == 0) g_cfg.topTextSize = idx; else g_cfg.bottomTextSize = idx;
+        if (p.arg == 0) g_cfg.topTextSize = idx;
+        else if (p.arg == 1) g_cfg.bottomTextSize = idx;
+        else g_cfg.midTextSize = idx;
+      }
+      break;
+    case PK_DIGIT_SIZE:
+      if (idx < 5) g_cfg.midDigitSize = idx;
+      break;
+    case PK_ICON_SELECT:
+      if (idx < IC_COUNT) {
+        switch (p.arg) {
+          case 0: g_cfg.topIcon1 = idx; break;
+          case 1: g_cfg.topIcon2 = idx; break;
+          case 2: g_cfg.bottomIconTL = idx; break;
+          case 3: g_cfg.bottomIconBL = idx; break;
+          case 4: g_cfg.bottomIconTR = idx; break;
+          default: g_cfg.bottomIconBR = idx; break;
+        }
       }
       break;
     case PK_AREA_COLOR:

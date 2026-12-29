@@ -88,6 +88,7 @@ enum IconKind : uint8_t {
   IC_HEAT_WHEEL, IC_HEAT_SEAT, IC_HEAT_WIND, IC_HEAT_MIRROR, IC_WEBASTO,
   IC_COUNT
 };
+const char *iconKindName(uint8_t kind);
 void drawIcon(uint8_t kind, int cx, int cy, int size, uint16_t color);
 // Draw original icon record at native size (or scaled to maxDim when maxDim>0).
 void drawOriginalIconId(uint16_t id, int cx, int cy, int maxDim, uint16_t color);

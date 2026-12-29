@@ -809,6 +809,18 @@ static const uint16_t kIconAssetMap[IC_COUNT] = {
     523,  // IC_WEBASTO (car with heat waves)
 };
 
+const char *iconKindName(uint8_t kind) {
+  static const char *const kNames[IC_COUNT] = {
+      "Нет", "Внимание", "Масло", "Ключ", "Передача", "Ремень", "Тормоз",
+      "Фильтр", "Топливо", "Температура", "АКБ", "Наддув", "Скорость", "Обороты",
+      "Момент", "Двери", "Ремень", "Шины", "Навигация", "Сервис",
+      "Инфо", "Двигатель", "Замок", "Свет", "Дворник", "Окно", "Подвеска",
+      "Парктроник", "Часы", "Термометр", "Разгон",
+      "Руль", "Сиденье", "Стекло", "Зеркала", "Вебасто"};
+  if (kind >= IC_COUNT) return "?";
+  return kNames[kind];
+}
+
 static const MaskIcon *findMaskIcon(uint16_t id) {
   for (uint16_t i = 0; i < g_maskIconCount; i++) {
     if (g_maskIcons[i].id == id) return &g_maskIcons[i];

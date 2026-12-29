@@ -1017,9 +1017,15 @@ static int clampIconSize(uint8_t v) {
 
 static uint16_t areaColor(uint8_t idx) { return paletteColor(idx); }
 
-// Top-line parameter block: left slot = value/unit then icon,
-// right slot = icon then value/unit (icons face the centre).
-static void drawTopParamEdge(bool right, int slotW, uint8_t p) {
+static const uint8_t kDigitScalePct[5] = {75, 100, 125, 150, 175};
+
+static uint8_t areaIconKind(uint8_t p, uint8_t overrideKind) {
+  return overrideKind ? overrideKind : paramIcon(p);
+}
+
+// Top-line parameter block: left slot = icon at far left, then value/unit;
+// right slot = value/unit, then icon at far right (maximally at the edges).
+static void drawTopParamEdge(bool right, int slotW, uint8_t p, uint8_t iconOverride) {
   if (p == P_NONE) return;
   char val[32], unit[16], comb[48];
   fmtValueUnit(p, val, sizeof(val), unit, sizeof(unit));
@@ -1029,22 +1035,20 @@ static void drawTopParamEdge(bool right, int slotW, uint8_t p) {
   int iconSz = clampIconSize(g_cfg.topIconSize);
   bool showIcon = g_cfg.topIcons != 0;
   int gap = showIcon ? 5 : 0;
-  int maxTextW = slotW - (showIcon ? iconSz + gap : 0);
+  int iconArea = showIcon ? iconSz + gap : 0;
+  int maxTextW = slotW - iconArea;
   if (maxTextW < 20) maxTextW = 20;
-  int tw = textW(comb, tf);
-  if (tw > maxTextW) tw = maxTextW;
   int ty = (TITLE_H - tf.lineHeight) / 2 + 1;
+  int iconCy = TITLE_H / 2;
   uint16_t tcol = areaColor(g_cfg.topTextColor);
   uint16_t icol = areaColor(g_cfg.topIconColor);
+  uint8_t ik = areaIconKind(p, iconOverride);
   if (!right) {
-    drawEllipsis(8, ty, maxTextW, comb, tf, tcol);
-    if (showIcon) drawIcon(paramIcon(p), 8 + tw + gap + iconSz / 2, TITLE_H / 2, iconSz, icol);
+    if (showIcon) drawIcon(ik, 8 + iconSz / 2, iconCy, iconSz, icol);
+    drawEllipsis(8 + iconArea, ty, maxTextW, comb, tf, tcol);
   } else {
-    drawEllipsisR(UI_W - 8, ty, maxTextW, comb, tf, tcol);
-    if (showIcon) {
-      int iconCx = UI_W - 8 - tw - gap - iconSz / 2;
-      drawIcon(paramIcon(p), iconCx, TITLE_H / 2, iconSz, icol);
-    }
+    if (showIcon) drawIcon(ik, UI_W - 8 - iconSz / 2, iconCy, iconSz, icol);
+    drawEllipsisR(UI_W - 8 - iconArea, ty, maxTextW, comb, tf, tcol);
   }
 }
 
@@ -1095,8 +1099,8 @@ static void renderMain(uint32_t now) {
     int reserve = (g_cfg.topHeater && heaterCount) ? heaterCount * (iconSz + 4) + 6 : 0;
     int slotW = (UI_W - 16 - reserve) / 2;
     if (slotW < 64) slotW = 64;
-    drawTopParamEdge(false, slotW, g_cfg.topParam1);
-    drawTopParamEdge(true, slotW, g_cfg.topParam2);
+    drawTopParamEdge(false, slotW, g_cfg.topParam1, g_cfg.topIcon1);
+    drawTopParamEdge(true, slotW, g_cfg.topParam2, g_cfg.topIcon2);
     if (g_cfg.topHeater && heaterCount) {
       // Original top-bar heater/status icons (shown only when radio is off).
       static const uint8_t kHeaterIcons[4] = {IC_WEBASTO, IC_HEAT_WHEEL, IC_HEAT_MIRROR, IC_HEAT_WIND};
@@ -1131,11 +1135,12 @@ static void renderMain(uint32_t now) {
     uint8_t p = list[g_ui.mainParamIdx];
     fmtValueUnit(p, val, sizeof(val), unit, sizeof(unit));
 
-    // Parameter label: original main screen uses native font and two-line wrap.
+    // Parameter label: compact selectable font with two-line fallback.
     const char *lbl = paramName(p, false);
     char l1[48] = "", l2[48] = "";
-    const BitmapFont &labelFont = F24;
-    if (textW(lbl, labelFont) > 220) {
+    const BitmapFont &labelFont = *fontBySize(g_cfg.midTextSize);
+    const int maxLabelW = UI_W - 28;
+    if (textW(lbl, labelFont) > maxLabelW) {
       const char *first = strchr(lbl, ' ');
       if (first && first != lbl) {
         size_t n1 = (size_t)(first - lbl);
@@ -1148,25 +1153,30 @@ static void renderMain(uint32_t now) {
       snprintf(l1, sizeof(l1), "%s", lbl);
     }
     if (l2[0]) {
-      textC(160, 84, l1, labelFont, g_theme.text);
-      textC(160, 116, l2, labelFont, g_theme.text);
+      int blockH = labelFont.lineHeight * 2 + 2;
+      int ly = 110 - blockH / 2;
+      textC(160, ly, l1, labelFont, g_theme.text);
+      textC(160, ly + labelFont.lineHeight + 2, l2, labelFont, g_theme.text);
     } else {
-      textC(160, 96, l1, labelFont, g_theme.text);
+      textC(160, 110 - labelFont.lineHeight / 2, l1, labelFont, g_theme.text);
     }
 
     bool big = g_cfg.midBigSpeed && p == P_CUR_SPEED;
     // NOTE: original rec25 47px font layout is not fully decoded yet; keep
     // stable legacy F48 for the value to avoid garbled rendering.
     const BitmapFont *vf = &F48;
+    uint8_t digitIdx = g_cfg.midDigitSize < 5 ? g_cfg.midDigitSize : 2;
+    int scalePct = kDigitScalePct[digitIdx];
     int unitW = unit[0] ? textW(unit, F20) + 10 : 0;
-    int valW = textW(val, *vf) * 125 / 100;
+    int valW = textW(val, *vf) * scalePct / 100;
     int vh = vf->lineHeight;
-    int vy = 210 - (vh * 125 / 100) / 2;
+    int scaledH = vh * scalePct / 100;
+    int vy = 210 - scaledH / 2;
     if (big) vy -= 4;
     int groupX = 160 - (valW + unitW) / 2;
     int cxVal = groupX + valW / 2;
     auto drawVal = [&](int yy, uint16_t col) {
-      textScaledC(cxVal, yy, val, *vf, col, 125);
+      textScaledC(cxVal, yy, val, *vf, col, (uint16_t)scalePct);
     };
     if (g_cfg.midEffects && g_ui.mainEffect && now - g_ui.animMs < 180) {
       uint8_t t = (uint8_t)((now - g_ui.animMs) * 255 / 180);
@@ -1174,13 +1184,13 @@ static void renderMain(uint32_t now) {
     } else {
       drawVal(vy, g_theme.text);
     }
-    int inkBottom = vy + (vh * 125 / 100);
+    int inkBottom = vy + scaledH;
     if (unit[0]) {
       text(groupX + valW + 10, inkBottom - F20.lineHeight + 2, unit, F20, g_theme.text);
     }
     if (g_cfg.midReflect) {
       // Original "Отражение": vertically mirrored lower half of the digits.
-      textScaledReflectC(cxVal, vy, val, *vf, g_theme.text, 125);
+      textScaledReflectC(cxVal, vy, val, *vf, g_theme.text, (uint16_t)scalePct);
     }
   }
   if (naviVisible && !g_cfg.naviAuto && !s.cruiseActive) {
@@ -1228,7 +1238,9 @@ static void renderMain(uint32_t now) {
   vgradient(0, 364, UI_W, 3, g_theme.accentDark, g_theme.accent);
   hline(0, 367, UI_W, g_theme.accentHi);
   hline(0, 368, UI_W, C(18, 18, 18));
-  // corner parameters: left = value/unit then icon, right = icon then value/unit
+  // corner parameters:
+  //   left  = icon at far left, then value/unit
+  //   right = value/unit, then icon at far right
   {
     const BitmapFont &bf = *fontBySize(g_cfg.bottomTextSize);
     int bIconSz = clampIconSize(g_cfg.bottomIconSize);
@@ -1236,6 +1248,8 @@ static void renderMain(uint32_t now) {
     if (blockW < 70) blockW = 70;
     uint16_t bTxt = areaColor(g_cfg.bottomTextColor);
     uint16_t bIcon = areaColor(g_cfg.bottomIconColor);
+    const uint8_t overrides[4] = {g_cfg.bottomIconTL, g_cfg.bottomIconBL,
+                                  g_cfg.bottomIconTR, g_cfg.bottomIconBR};
     for (uint8_t k = 0; k < 4; k++) {
       uint8_t p = P_NONE;
       bool right = false;
@@ -1253,19 +1267,17 @@ static void renderMain(uint32_t now) {
       else snprintf(comb, sizeof(comb), "%s", val);
       bool showIcon = g_cfg.bottomIcons != 0;
       int gap = showIcon ? 4 : 0;
-      int maxTextW = blockW - (showIcon ? bIconSz + gap : 0);
+      int iconArea = showIcon ? bIconSz + gap : 0;
+      int maxTextW = blockW - iconArea;
       if (maxTextW < 20) maxTextW = 20;
-      int tw = textW(comb, bf);
-      if (tw > maxTextW) tw = maxTextW;
       int cy = y + (bf.lineHeight > bIconSz ? bf.lineHeight : bIconSz) / 2;
+      uint8_t ik = areaIconKind(p, overrides[k]);
       if (right) {
-        drawEllipsisR(UI_W - 8, y, maxTextW, comb, bf, bTxt);
-        if (showIcon)
-          drawIcon(paramIcon(p), UI_W - 8 - tw - gap - bIconSz / 2, cy, bIconSz, bIcon);
+        if (showIcon) drawIcon(ik, UI_W - 8 - bIconSz / 2, cy, bIconSz, bIcon);
+        drawEllipsisR(UI_W - 8 - iconArea, y, maxTextW, comb, bf, bTxt);
       } else {
-        drawEllipsis(8, y, maxTextW, comb, bf, bTxt);
-        if (showIcon)
-          drawIcon(paramIcon(p), 8 + tw + gap + bIconSz / 2, cy, bIconSz, bIcon);
+        if (showIcon) drawIcon(ik, 8 + bIconSz / 2, cy, bIconSz, bIcon);
+        drawEllipsis(8 + iconArea, y, maxTextW, comb, bf, bTxt);
       }
     }
   }
@@ -1281,25 +1293,23 @@ static void renderMain(uint32_t now) {
     }
     roundFrame(gx, gy, gw, gh, 8, g_theme.accentDark, g_theme.panel);
     char gear[8] = "N";
-    char sub[8] = "";
     uint16_t gcol = g_theme.text;
+    uint8_t gnum = (s.actualGear >= 1 && s.actualGear <= 6) ? s.actualGear : 1;
     if (s.gearboxAuto) {
-      static const char kLever[5] = {'P', 'R', 'N', 'D', 'S'};
       uint8_t lv = s.autoLever < 5 ? s.autoLever : 2;
-      if (g_cfg.autoGearMode == 1) {
-        if (lv >= 3 && s.actualGear > 0) snprintf(gear, sizeof(gear), "%u", (unsigned)s.actualGear);
-        else snprintf(gear, sizeof(gear), "%c", kLever[lv]);
-      } else {
+      if (lv == 3) snprintf(gear, sizeof(gear), "D%u", (unsigned)gnum);
+      else if (lv == 4) snprintf(gear, sizeof(gear), "M%u", (unsigned)gnum);
+      else {
+        static const char kLever[3] = {'P', 'R', 'N'};
         snprintf(gear, sizeof(gear), "%c", kLever[lv]);
-        if (g_cfg.autoGearMode == 2 && s.actualGear > 0) snprintf(sub, sizeof(sub), "%u", (unsigned)s.actualGear);
       }
     } else {
-      if (s.actualGear >= 1 && s.actualGear <= 6) snprintf(gear, sizeof(gear), "%u", (unsigned)s.actualGear);
+      if (s.actualGear >= 1 && s.actualGear <= 6)
+        snprintf(gear, sizeof(gear), "M%u", (unsigned)s.actualGear);
       else snprintf(gear, sizeof(gear), "N");
     }
     if (s.lowRangeFault) gcol = ((now / 300) % 2) ? g_theme.danger : g_theme.text;
     textC(160, 384, gear, F32, gcol);
-    if (sub[0]) textR(gx + gw - 6, gy + gh - 20, sub, F16, g_theme.dim);
     if (s.lowRange || s.lowRangeFault) {
       uint16_t lc = s.lowRangeFault ? (((now / 300) % 2) ? g_theme.danger : g_theme.dim) : g_theme.yellow;
       text(gx + 5, gy + 3, "LOW", F12, lc);
